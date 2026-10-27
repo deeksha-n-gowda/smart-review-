@@ -84,5 +84,7 @@ jobs:
       - name: Check no real-looking secrets in tracked files
         run: |
           # The values that used to be hardcoded must never reappear.
-          ! git grep -nE "gV9r02DLBMHdCLyfZNeRqKc7sAMA5hmkkdKYKqCy8R8=|django-insecure-change-this-in-production" -- ':!backend/config/secrets.py' ':!backend/tests/*' ':!docs/*' ':!.env.example'
+          # This workflow file itself contains the pattern, so exclude it —
+          # otherwise the scan matches its own line and CI fails on itself.
+          ! git grep -nE "gV9r02DLBMHdCLyfZNeRqKc7sAMA5hmkkdKYKqCy8R8=|django-insecure-change-this-in-production" -- ':!backend/config/secrets.py' ':!backend/tests/*' ':!docs/*' ':!.env.example' ':!.github/workflows/ci.yml'
           echo "OK: no leaked secrets in tracked files"
