@@ -33,7 +33,8 @@ from typing import Any, Dict
 from django.conf import settings
 from django.db import connection, transaction
 from rest_framework import status
-from rest_framework.decorators import api_view, throttle_classes
+from rest_framework.decorators import api_view, permission_classes, throttle_classes
+from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -51,11 +52,50 @@ logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
+# Ownership helpers (authorisation)
+# ---------------------------------------------------------------------------
+#
+# Every data endpoint resolves objects through ``request.user`` so one user
+# can never read, modify, re-analyze, or delete another user's data.
+# Cross-tenant lookups return **404** (not 403) so a valid UUID belonging to
+# someone else is indistinguishable from a UUID that does not exist — this
+# prevents ID enumeration through response-code probing.
+
+def _owned_projects(request):
+    """Projects owned by the requesting user (never anyone else's)."""
+    return Project.objects.filter(owner=request.user)
+
+
+def _get_owned_project(request, pk):
+    """Return the user's project or None (404 semantics for the caller)."""
+    return _owned_projects(request).filter(pk=pk).first()
+
+
+def _get_owned_code_file(request, pk):
+    """Return a CodeFile owned by the requesting user, or None."""
+    return CodeFile.objects.filter(
+        project__owner=request.user, pk=pk,
+    ).select_related("project").first()
+
+
+def _get_owned_vulnerability(request, pk):
+    """Return a Vulnerability in a file owned by the requesting user, or None."""
+    return Vulnerability.objects.filter(
+        code_file__project__owner=request.user, pk=pk,
+    ).select_related("code_file__project").first()
+
+
+# ---------------------------------------------------------------------------
 # Shared Analysis Function
 # ---------------------------------------------------------------------------
 
 def run_analysis(code_file, source_code, language):
-    """Runs the full ML analysis pipeline and persists results."""
+    """Runs the full rule-based analysis pipeline and persists results.
+
+    Returns True when analysis completed, False when it failed (the file is
+    marked status=FAILED with the error recorded — a failed analysis never
+    masquerades as a successful, empty one).
+    """
     code_file.mark_analyzing()
     start_ms = int(time.time() * 1000)
 
@@ -132,6 +172,7 @@ def run_analysis(code_file, source_code, language):
             result["risk_score"],
             duration_ms,
         )
+        return True
 
     except Exception as err:
         logger.error(
@@ -139,6 +180,7 @@ def run_analysis(code_file, source_code, language):
             exc_info=True,
         )
         code_file.mark_failed(str(err))
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -146,12 +188,14 @@ def run_analysis(code_file, source_code, language):
 # ---------------------------------------------------------------------------
 
 @api_view(["GET"])
+@permission_classes([AllowAny])
 def health_check(request):
     """
     GET /api/v1/health/
 
     Returns backend service status. Used by Docker health checks and
-    the frontend ``/health`` poll.
+    the frontend ``/health`` poll. Publicly readable (no sensitive data)
+    so orchestrators and the login screen can probe it without a session.
 
     Query params:
         services=1 — also probe the Java and C# microservices in parallel.
@@ -167,7 +211,9 @@ def health_check(request):
 
     payload = {
         "status": "ok" if db_ok else "degraded",
-        "service": "AI Code Review Assistant",
+        # Honest naming: analysis is rule-based static analysis, not a
+        # trained model (see ml/analyzer.py and README § Limitations).
+        "service": "Smart Review — Rule-Based Code Review Service",
         "version": "1.0.0",
         "database": "connected" if db_ok else "unreachable",
         "debug": settings.DEBUG,
@@ -193,12 +239,12 @@ def health_check(request):
 
 class ProjectListCreateView(APIView):
     """
-    GET  /api/v1/projects/ — list all projects (newest first)
-    POST /api/v1/projects/ — create a new project
+    GET  /api/v1/projects/ — list the requesting user's projects (newest first)
+    POST /api/v1/projects/ — create a project owned by the requesting user
     """
 
     def get(self, request):
-        projects = Project.objects.all()
+        projects = _owned_projects(request)
         serializer = ProjectListSerializer(projects, many=True)
         return Response(
             {"count": projects.count(), "results": serializer.data},
@@ -213,8 +259,12 @@ class ProjectListCreateView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        project = serializer.save()
-        logger.info("Created project '%s' (id=%s)", project.name, project.id)
+        # Ownership comes from the session — never from client-supplied data.
+        project = serializer.save(owner=request.user)
+        logger.info(
+            "Created project '%s' (id=%s) for user '%s'",
+            project.name, project.id, request.user.username,
+        )
         return Response(
             ProjectListSerializer(project).data,
             status=status.HTTP_201_CREATED,
@@ -223,18 +273,15 @@ class ProjectListCreateView(APIView):
 
 class ProjectDetailView(APIView):
     """
-    GET    /api/v1/projects/<uuid>/ — full project with file list
-    DEL    /api/v1/projects/<uuid>/ — delete project and all files
+    GET    /api/v1/projects/<uuid>/ — full project with file list (owner only)
+    DELETE /api/v1/projects/<uuid>/ — delete project and all files (owner only)
+
+    Projects owned by another user return 404, identical to a UUID that
+    does not exist, so UUIDs cannot be probed for existence.
     """
 
-    def _get_project(self, pk):
-        try:
-            return Project.objects.get(pk=pk)
-        except Project.DoesNotExist:
-            return None
-
     def get(self, request, pk):
-        project = self._get_project(pk)
+        project = _get_owned_project(request, pk)
         if not project:
             return Response(
                 {"detail": "Project not found."},
@@ -243,7 +290,7 @@ class ProjectDetailView(APIView):
         return Response(ProjectDetailSerializer(project).data)
 
     def delete(self, request, pk):
-        project = self._get_project(pk)
+        project = _get_owned_project(request, pk)
         if not project:
             return Response(
                 {"detail": "Project not found."},
@@ -251,7 +298,10 @@ class ProjectDetailView(APIView):
             )
         name = project.name
         project.delete()
-        logger.info("Deleted project '%s' (id=%s)", name, pk)
+        logger.info(
+            "User '%s' deleted project '%s' (id=%s)",
+            request.user.username, name, pk,
+        )
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
@@ -263,15 +313,16 @@ class CodeFileUploadView(APIView):
     """
     POST /api/v1/projects/<uuid>/upload/
 
-    Accepts multipart/form-data with a ``file`` field.
+    Accepts multipart/form-data with a ``file`` field (owner's project only).
     Encrypts the source code, runs analysis, and creates Vulnerability records.
+    The encrypted ciphertext is persisted before analysis runs, so a file is
+    never stored without its source.
     """
 
     def post(self, request, project_pk):
-        # Validate project exists
-        try:
-            project = Project.objects.get(pk=project_pk)
-        except Project.DoesNotExist:
+        # Validate project exists AND is owned by the requester (404 otherwise)
+        project = _get_owned_project(request, project_pk)
+        if not project:
             return Response(
                 {"detail": "Project not found."},
                 status=status.HTTP_404_NOT_FOUND,
@@ -314,8 +365,11 @@ class CodeFileUploadView(APIView):
             uploaded_file.name, len(source_code), language, project.name,
         )
 
-        # Run analysis synchronously
-        run_analysis(code_file, source_code, language)
+        # Run analysis synchronously; surface failure on the file record.
+        if not run_analysis(code_file, source_code, language):
+            code_file.refresh_from_db()
+            if code_file.status != ReviewStatus.FAILED:
+                code_file.mark_failed("Analysis failed.")
 
         return Response(
             CodeFileDetailSerializer(code_file).data,
@@ -331,20 +385,19 @@ class CodeFileBulkUploadView(APIView):
     """
     POST /api/v1/projects/<uuid>/bulk-upload/
 
-    Accepts multipart/form-data with multiple 'files' fields.
+    Accepts multipart/form-data with multiple 'files' fields (owner's project
+    only). Enforces bulk caps (count + total bytes from settings) so one
+    request cannot queue unbounded work.
     Processes each file: encrypts, analyzes, and creates Vulnerability records.
     Returns a list of created files with their analysis results.
-
-    Use this endpoint for bulk uploads (e.g., dragging a folder of files).
     """
 
     # No per-view throttling; relies on global DEFAULT_THROTTLE_CLASSES
 
     def post(self, request, project_pk):
-        # Validate project exists
-        try:
-            project = Project.objects.get(pk=project_pk)
-        except Project.DoesNotExist:
+        # Validate project exists AND is owned by the requester (404 otherwise)
+        project = _get_owned_project(request, project_pk)
+        if not project:
             return Response(
                 {"detail": "Project not found."},
                 status=status.HTTP_404_NOT_FOUND,
@@ -358,8 +411,24 @@ class CodeFileBulkUploadView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        # Bulk caps — reject the whole request before doing any work
+        max_count = settings.MAX_BULK_FILE_COUNT
+        if len(uploaded_files) > max_count:
+            return Response(
+                {"detail": f"Too many files ({len(uploaded_files)}). Maximum per request: {max_count}."},
+                status=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            )
+        total_bytes = sum(f.size for f in uploaded_files)
+        max_total = settings.MAX_BULK_TOTAL_BYTES
+        if total_bytes > max_total:
+            return Response(
+                {"detail": f"Bulk upload too large ({total_bytes:,} bytes). Maximum total: {max_total:,} bytes."},
+                status=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            )
+
         results = []
         errors = []
+        failed_analysis = 0
 
         for uploaded_file in uploaded_files:
             try:
@@ -392,11 +461,17 @@ class CodeFileBulkUploadView(APIView):
 
                 logger.info(
                     "Uploaded '%s' (%d bytes, lang=%s) to project '%s'",
-                    uploaded_file.name, len(source_code), language, project.name,
+                    uploaded_file.name, len(source_code), language,                    project.name,
                 )
 
-                # Run analysis synchronously
-                run_analysis(code_file, source_code, language)
+                # Run analysis synchronously; a failure is recorded on the
+                # file (status=failed) and reported below, never hidden.
+                if not run_analysis(code_file, source_code, language):
+                    failed_analysis += 1
+                    # Invariant: analysis_failed>0 ⇒ those files are failed.
+                    code_file.refresh_from_db()
+                    if code_file.status != ReviewStatus.FAILED:
+                        code_file.mark_failed("Analysis failed.")
 
                 results.append(CodeFileDetailSerializer(code_file).data)
 
@@ -404,14 +479,24 @@ class CodeFileBulkUploadView(APIView):
                 logger.error("Bulk upload failed for '%s': %s", uploaded_file.name, e)
                 errors.append({"filename": uploaded_file.name, "errors": str(e)})
 
+        # Honest status code: 201 = all good, 207 = partial (some files
+        # failed validation or analysis), 400 = nothing succeeded.
+        if results and not errors and failed_analysis == 0:
+            resp_status = status.HTTP_201_CREATED
+        elif results:
+            resp_status = status.HTTP_207_MULTI_STATUS
+        else:
+            resp_status = status.HTTP_400_BAD_REQUEST
+
         return Response(
             {
                 "created": results,
                 "errors": errors,
                 "total_created": len(results),
                 "total_errors": len(errors),
+                "analysis_failed": failed_analysis,
             },
-            status=status.HTTP_201_CREATED if results else status.HTTP_400_BAD_REQUEST,
+            status=resp_status,
         )
 
 
@@ -421,17 +506,17 @@ class CodeFileBulkUploadView(APIView):
 
 class CodeFileDetailView(APIView):
     """
-    GET /api/v1/files/<uuid>/ — file detail with all vulnerabilities.
+    GET /api/v1/files/<uuid>/ — file detail with all vulnerabilities (owner only).
     """
 
     def get(self, request, pk):
-        try:
-            code_file = CodeFile.objects.prefetch_related("vulnerabilities").get(pk=pk)
-        except CodeFile.DoesNotExist:
+        code_file = _get_owned_code_file(request, pk)
+        if not code_file:
             return Response(
                 {"detail": "File not found."},
                 status=status.HTTP_404_NOT_FOUND,
             )
+        code_file = CodeFile.objects.prefetch_related("vulnerabilities").get(pk=code_file.pk)
         return Response(CodeFileDetailSerializer(code_file).data)
 
 
@@ -444,9 +529,8 @@ class TriggerAnalysisView(APIView):
     """
 
     def post(self, request, pk):
-        try:
-            code_file = CodeFile.objects.get(pk=pk)
-        except CodeFile.DoesNotExist:
+        code_file = _get_owned_code_file(request, pk)
+        if not code_file:
             return Response(
                 {"detail": "File not found."},
                 status=status.HTTP_404_NOT_FOUND,
@@ -471,8 +555,19 @@ class TriggerAnalysisView(APIView):
         with transaction.atomic():
             code_file.vulnerabilities.all().delete()
 
-        # Re-run analysis
-        run_analysis(code_file, source_code, code_file.language)
+        # Re-run analysis — report the real outcome
+        ok = run_analysis(code_file, source_code, code_file.language)
+        code_file.refresh_from_db()
+
+        if not ok:
+            return Response(
+                {
+                    "status": code_file.status,
+                    "message": f"Analysis FAILED for '{code_file.filename}'.",
+                    "error": code_file.error_message,
+                },
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
 
         return Response(
             {
@@ -489,19 +584,15 @@ class CodeFileSourceView(APIView):
     """
     GET /api/v1/files/<uuid>/source/
 
-    Returns the decrypted source code.
-
-    **Available in production too** — the review page loads file content
-    through this endpoint. The rest of the API is equally open
-    (``AllowAny`` + UUID PKs as the anti-enumeration control), so gating
-    this one endpoint behind ``DEBUG`` would only break the UI without
-    meaningfully improving security.
+    Returns the decrypted source code — owner only. This is the most
+    sensitive endpoint in the API: it decrypts and returns the user's
+    source, so it resolves the file through the owner-scoped queryset
+    (another user's UUID yields 404, identical to a non-existent file).
     """
 
     def get(self, request, pk):
-        try:
-            code_file = CodeFile.objects.get(pk=pk)
-        except CodeFile.DoesNotExist:
+        code_file = _get_owned_code_file(request, pk)
+        if not code_file:
             return Response(
                 {"detail": "File not found."},
                 status=status.HTTP_404_NOT_FOUND,
@@ -531,16 +622,16 @@ class CodeFileSourceView(APIView):
 # ---------------------------------------------------------------------------
 
 class VulnerabilityDetailView(APIView):
-    """GET /api/v1/vulnerabilities/<uuid>/ — full vulnerability detail."""
+    """GET /api/v1/vulnerabilities/<uuid>/ — full vulnerability detail (owner only)."""
 
     def get(self, request, pk):
-        try:
-            vuln = Vulnerability.objects.select_related("explanation").get(pk=pk)
-        except Vulnerability.DoesNotExist:
+        vuln = _get_owned_vulnerability(request, pk)
+        if not vuln:
             return Response(
                 {"detail": "Vulnerability not found."},
                 status=status.HTTP_404_NOT_FOUND,
             )
+        vuln = Vulnerability.objects.select_related("explanation").get(pk=vuln.pk)
         return Response(VulnerabilityDetailSerializer(vuln).data)
 
 
@@ -553,13 +644,13 @@ class ExplanationDetailView(APIView):
     """
 
     def get(self, request, pk):
-        try:
-            vuln = Vulnerability.objects.select_related("explanation").get(pk=pk)
-        except Vulnerability.DoesNotExist:
+        vuln = _get_owned_vulnerability(request, pk)
+        if not vuln:
             return Response(
                 {"detail": "Vulnerability not found."},
                 status=status.HTTP_404_NOT_FOUND,
             )
+        vuln = Vulnerability.objects.select_related("explanation").get(pk=vuln.pk)
 
         # Return existing explanation
         if hasattr(vuln, "explanation"):
@@ -614,18 +705,18 @@ class ExplanationDetailView(APIView):
 # ---------------------------------------------------------------------------
 
 @api_view(["GET"])
+@permission_classes([AllowAny])
 def api_root(request):
     """
     GET /api/
 
     Returns a human-readable API root linking to the schema and key
-    entry points. Generated automatically by ``drf-spectacular`` but
-    also provided here for discoverability without the schema UI.
+    entry points. Public: it exposes no data, only route discovery.
     """
     return Response({
         "name": "Smart Review API",
         "version": "2.0.0",
-        "description": "AI-Powered Code Review Assistant",
+        "description": "Rule-based code review assistant (static analysis)",
         "documentation": {
             "swagger": "/api/docs/",
             "redoc": "/api/redoc/",
@@ -641,6 +732,7 @@ def api_root(request):
 
 
 @api_view(["GET"])
+@permission_classes([AllowAny])
 def schema_view(request):
     """
     GET /api/schema/.json — Raw OpenAPI 3.0 schema.

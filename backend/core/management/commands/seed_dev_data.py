@@ -11,7 +11,9 @@ Usage:
 """
 
 import logging
+import os
 import sys
+from django.contrib.auth.models import User
 from django.core.management.base import BaseCommand
 from django.conf import settings
 
@@ -125,9 +127,38 @@ class Command(BaseCommand):
         self.stdout.write("Seeding development data...")
 
         # ------------------------------------------------------------------
+        # 0. Owner account — projects are user-scoped now, so the sample
+        #    project must belong to someone. We never invent a password:
+        #    * If DJANGO_SUPERUSER_USERNAME is set (the Render entrypoint
+        #      creates that account separately), the sample data is owned by
+        #      it, so logging in as the admin shows the seeded project.
+        #    * Otherwise a 'demo' account is created with an UNUSABLE
+        #      password — it owns the data but nobody can log in as it until
+        #      an admin sets a password (no hardcoded credentials anywhere).
+        # ------------------------------------------------------------------
+        superuser_name = os.environ.get("DJANGO_SUPERUSER_USERNAME", "").strip()
+        if superuser_name:
+            owner, created = User.objects.get_or_create(
+                username=superuser_name,
+                defaults={"is_staff": True, "is_superuser": True},
+            )
+            label = superuser_name
+        else:
+            owner, created = User.objects.get_or_create(
+                username="demo",
+                defaults={"email": "demo@example.invalid"},
+            )
+            if created:
+                owner.set_unusable_password()
+                owner.save(update_fields=["password"])
+            label = "demo (unusable password — set one via the admin to log in)"
+        self.stdout.write(f"  ✓ Owner account: {label}" + (" (new)" if created else ""))
+
+        # ------------------------------------------------------------------
         # 1. Create Project
         # ------------------------------------------------------------------
         project = Project.objects.create(
+            owner=owner,
             name="Sample Assignment — Security Audit",
             description=(
                 "A sample student project uploaded for security review. "

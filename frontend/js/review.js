@@ -19,6 +19,7 @@
  */
 
 import { api, ApiError, useMockData }         from "./api.js";
+import { initAuth }                            from "./auth.js";
 import { CodeEditor }                          from "./editor.js";
 import { createExplanationChart }              from "./shap_chart.js";
 
@@ -98,6 +99,17 @@ class ReviewPage {
       // In mock mode, use hardcoded IDs
       if (!this.fileId) this.fileId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
       Toast.info("Running in demo mode — backend not connected.");
+    }
+
+    // Authentication gate — every data endpoint requires a session.
+    // Blocks with the sign-in modal until signed in (page reloads on
+    // success), or falls back to demo mode when the backend is down.
+    try {
+      await initAuth();
+    } catch {
+      useMockData();
+      if (!this.fileId) this.fileId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+      Toast.info("Backend unreachable — running in demo mode.");
     }
 
     // Build the page structure

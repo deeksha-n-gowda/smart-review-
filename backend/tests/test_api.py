@@ -22,6 +22,7 @@ import json
 import io
 import pytest
 
+from django.contrib.auth.models import User
 from django.test import TestCase, Client
 from django.urls import reverse
 
@@ -40,10 +41,17 @@ class APITestBase(TestCase):
     Base class providing helpers for JSON API calls via Django's test client.
     Uses Django's TestCase so each test runs in a transaction that is rolled
     back automatically — no manual cleanup needed.
+
+    The API requires authentication, so setUp creates a user and logs the
+    test client in. Tests that check auth behaviour use dedicated classes.
     """
 
     def setUp(self):
+        self.user = User.objects.create_user(
+            username="testuser", email="test@example.com", password="Str0ngPass!x9",
+        )
         self.client = Client()
+        self.client.force_login(self.user)
 
     # ── Helpers ───────────────────────────────────────────────────────────
 

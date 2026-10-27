@@ -59,6 +59,20 @@ if [ "$RUN_MIGRATIONS" = "true" ]; then
     echo "[entrypoint] Migrations complete."
 fi
 
+# ── Create Django superuser if env vars are set ───────────────────────────────
+if [ -n "$DJANGO_SUPERUSER_USERNAME" ] && [ -n "$DJANGO_SUPERUSER_PASSWORD" ] && [ -n "$DJANGO_SUPERUSER_EMAIL" ]; then
+    echo "[entrypoint] Creating superuser '$DJANGO_SUPERUSER_USERNAME'..."
+    python manage.py createsuperuser \
+        --noinput \
+        --username "$DJANGO_SUPERUSER_USERNAME" \
+        --email    "$DJANGO_SUPERUSER_EMAIL" 2>/dev/null || \
+        echo "[entrypoint] Superuser already exists — skipping."
+fi
+
+# NOTE: this must run BEFORE seeding. seed_dev_data assigns sample projects
+# to the DJANGO_SUPERUSER_USERNAME account (creating it password-less if it
+# does not exist); creating the superuser afterwards would then skip with
+# "already exists" and leave an admin account that cannot log in.
 # ── Seed development data (once — skipped when data already exists) ──────────
 SEED_DEV_DATA="${SEED_DEV_DATA:-false}"
 if [ "$SEED_DEV_DATA" = "true" ]; then
@@ -72,16 +86,6 @@ if [ "$SEED_DEV_DATA" = "true" ]; then
     else
         echo "[entrypoint] Projects already exist — skipping seed."
     fi
-fi
-
-# ── Create Django superuser if env vars are set ───────────────────────────────
-if [ -n "$DJANGO_SUPERUSER_USERNAME" ] && [ -n "$DJANGO_SUPERUSER_PASSWORD" ] && [ -n "$DJANGO_SUPERUSER_EMAIL" ]; then
-    echo "[entrypoint] Creating superuser '$DJANGO_SUPERUSER_USERNAME'..."
-    python manage.py createsuperuser \
-        --noinput \
-        --username "$DJANGO_SUPERUSER_USERNAME" \
-        --email    "$DJANGO_SUPERUSER_EMAIL" 2>/dev/null || \
-        echo "[entrypoint] Superuser already exists — skipping."
 fi
 
 echo "[entrypoint] Starting: $@"

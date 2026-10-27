@@ -161,6 +161,9 @@ MAINTAINABILITY_RULES = [
         "severity": "info",
         "category": "maintainability",
         "pattern": _re(r'//\s*(?:TODO|FIXME|HACK|XXX)\b'),
+        # This rule intentionally targets comment CONTENT — the analyzer's
+        # comment-stripping pass must not remove it before matching.
+        "comment_rule": True,
         "recommendation": "Create a tracked issue and remove or resolve the comment.",
         "cwe_id": "",
         "owasp_category": "",

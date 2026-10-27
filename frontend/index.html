@@ -19,9 +19,9 @@
        deployment's own origin (see backend/config/urls.py::_frontend_file),
        so canonical / Open Graph URLs stay correct on Render, on localhost,
        and on a custom domain without editing this file. -->
-  <title>Smart Review — Free AI Code Review &amp; Vulnerability Scanner</title>
-  <meta name="description" content="Smart Review scans Python, Java, C# and JavaScript for security vulnerabilities, then explains every finding with AI. Free automated code review with explainable SHAP and LIME results — no signup required." />
-  <meta name="keywords" content="ai code review, automated code review, code vulnerability scanner, security vulnerability detection, static code analysis, explainable ai code review, shap code analysis, lime code analysis, python security scanner, java vulnerability scanner, c# code analyzer, javascript security review, free code review tool, secure code review, sast tool" />
+  <title>Smart Review — Free Code Review &amp; Vulnerability Scanner</title>
+  <meta name="description" content="Smart Review scans Python, Java, C# and JavaScript for security vulnerabilities, then explains every finding with SHAP and LIME style attributions. Free automated static code review — create a free account to keep your code private." />
+  <meta name="keywords" content="automated code review, code vulnerability scanner, security vulnerability detection, static code analysis, explainable code review, shap code analysis, lime code analysis, python security scanner, java vulnerability scanner, c# code analyzer, javascript security review, free code review tool, secure code review, sast tool" />
   <link rel="canonical" href="__SITE_URL__/" />
   <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1" />
   <meta name="author" content="Smart Review" />
@@ -30,14 +30,14 @@
   <!-- Open Graph / social sharing -->
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="Smart Review" />
-  <meta property="og:title" content="Smart Review — Free AI Code Review &amp; Vulnerability Scanner" />
-  <meta property="og:description" content="Upload your code and get AI-powered vulnerability detection with explainable SHAP/LIME analysis for Python, Java, C# and JavaScript. Free, no signup." />
+  <meta property="og:title" content="Smart Review — Free Code Review &amp; Vulnerability Scanner" />
+  <meta property="og:description" content="Upload your code and get automated vulnerability detection with explainable SHAP/LIME-style results for Python, Java, C# and JavaScript. Free — create an account to keep your code private." />
   <meta property="og:url" content="__SITE_URL__/" />
   <meta property="og:image" content="__SITE_URL__/assets/og-image.png" />
   <meta property="og:locale" content="en_US" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="Smart Review — Free AI Code Review &amp; Vulnerability Scanner" />
-  <meta name="twitter:description" content="AI-powered code review with explainable vulnerability detection for Python, Java, C# and JavaScript." />
+  <meta name="twitter:description" content="Automated code review with explainable vulnerability detection for Python, Java, C# and JavaScript." />
   <meta name="twitter:image" content="__SITE_URL__/assets/og-image.png" />
 
   <!-- Favicon -->
@@ -53,14 +53,14 @@
     "applicationCategory": "DeveloperApplication",
     "operatingSystem": "Web",
     "url": "__SITE_URL__/",
-    "description": "AI-powered code review assistant that scans Python, Java, C# and JavaScript for security vulnerabilities and explains every finding with explainable AI (SHAP and LIME).",
+    "description": "Rule-based code review assistant that scans Python, Java, C# and JavaScript for security vulnerabilities and explains every finding with SHAP/LIME-style attributions.",
     "inLanguage": "en",
     "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
     "featureList": [
       "Multi-language vulnerability detection (Python, Java, C#, JavaScript)",
-      "Explainable AI results with SHAP and LIME feature attribution",
+      "Explainable results with SHAP and LIME style feature attribution",
       "Per-file risk scoring and severity-ranked findings",
-      "Suggested fixes with diffs",
+      "Suggested fixes for every finding",
       "PDF report export"
     ]
   }
@@ -77,7 +77,7 @@
         "name": "What is AI code review, and how is it different from a manual review?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "A manual review is limited by time and attention, and rarely checks every branch of every function. AI code review applies the same rule set to every file consistently. It does not replace a human reviewer - it removes the mechanical work so the reviewer can focus on architecture, business logic and trade-offs. Smart Review gives you both: a machine-checked baseline plus an explanation of why each finding matters."
+          "text": "A manual review is limited by time and attention, and rarely checks every branch of every function. Automated code review applies the same rule set to every file consistently. It does not replace a human reviewer - it removes the mechanical work so the reviewer can focus on architecture, business logic and trade-offs. Smart Review gives you both: a machine-checked baseline plus an explanation of why each finding matters."
         }
       },
       {
@@ -93,7 +93,7 @@
         "name": "Which programming languages does Smart Review support?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "Python (.py), Java (.java), C# (.cs) and JavaScript (.js, .mjs) are supported today. Each language has its own rule set and parser: Python is analysed with its AST and pylint, Java with javalang, and the C# and JavaScript analysers use dedicated pattern and structure checks. You can mix languages inside the same project, and each file is scored independently."
+          "text": "Python (.py), Java (.java), C# (.cs) and JavaScript (.js, .mjs) are supported today. Each language has its own rule set: Python is also analysed with its AST for structural checks, and Java and C# can optionally send files to local compiler services (javac and Roslyn) whose diagnostics are merged into the findings. You can mix languages inside the same project, and each file is scored independently."
         }
       },
       {
@@ -101,7 +101,7 @@
         "name": "What does explainable AI mean here - what are SHAP and LIME?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "A black-box risk score is not actionable. Smart Review shows why a file was scored that way. SHAP (SHapley Additive exPlanations) attributes the risk score across the individual features that produced it, and LIME (Local Interpretable Model Explanations) explains each finding locally by examining the exact lines around the flagged code. SHAP gives the file-level picture, LIME gives the line-level reason. Both are in the Detail tab of the analysis panel."
+          "text": "A black-box risk score is not actionable. Smart Review shows why a file was scored that way. Each finding carries an explanation in the SHAP (SHapley Additive exPlanations) format, attributing the score across the rule features that produced it, plus a LIME (Local Interpretable Model Explanations) style local view of the exact lines involved. The explanations are computed deterministically from the rule weights - there is no trained model behind the score."
         }
       },
       {
@@ -109,7 +109,7 @@
         "name": "Is Smart Review free? Do I need an account or a credit card?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "Yes. Smart Review is free, and you do not need to sign up, create an account or enter a credit card. Create a project, upload your files and the analysis runs immediately. There is no trial timer and no feature gate on the vulnerability report, the explainability charts or the PDF export."
+          "text": "Yes, it is free and no credit card is needed. You do need a free account: every project and uploaded file belongs to the account that created it, so only you can view, re-analyze or delete your code. Registration takes a username and a password."
         }
       },
       {
@@ -163,7 +163,7 @@
       <div class="logo-icon" aria-hidden="true">CL</div>
       <div>
         <span>Smart Review</span>
-        <span class="logo-sub">AI Powered Code Review Assistant</span>
+        <span class="logo-sub">Rule-Based Code Review Assistant</span>
       </div>
     </div>
 
@@ -230,7 +230,7 @@
             Code <span>Review</span> Dashboard
           </h1>
           <p class="dashboard-subtitle">
-            Upload source code files and get AI-powered vulnerability analysis with explainable results.
+            Upload source code files and get automated vulnerability analysis with explainable results.
           </p>
         </div>
         <button class="btn btn-primary" id="new-project-btn-main">
@@ -533,6 +533,7 @@
      ========================================================= -->
 <script type="module">
 import { api, ApiError, useMockData } from "./js/api.js";
+import { initAuth } from "./js/auth.js";
 
 // ── Utilities ────────────────────────────────────────────────────────────────
 
@@ -924,6 +925,18 @@ document.getElementById("refresh-btn")?.addEventListener("click", loadProjects);
 (async function init() {
   document.body.classList.add("ready");
   await checkHealth();
+
+  // Authentication gate — the API requires a logged-in user. initAuth()
+  // blocks (with the sign-in modal) until a session exists, then the page
+  // reloads and we proceed. If the backend is down it throws and we fall
+  // back to mock mode like before.
+  try {
+    await initAuth();
+  } catch {
+    useMockData();
+    Toast.info("Backend unreachable — running in demo mode.");
+  }
+
   await loadProjects();
 })();
 

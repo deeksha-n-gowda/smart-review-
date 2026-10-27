@@ -172,35 +172,171 @@ class CodeAnalyzer:
 
     # ── Line-Level Matching ───────────────────────────────────────────────
 
+    # Comment markers per language, used to avoid flagging commented-out code
+    # (e.g. ``# os.system(...)`` left behind after a refactor).
+    _BLOCK_COMMENT_OPEN  = re.compile(r"/\*")
+    _BLOCK_COMMENT_CLOSE = re.compile(r"\*/")
+    _LINE_COMMENT = {
+        "python":     re.compile(r"#"),
+        "java":       re.compile(r"//"),
+        "csharp":     re.compile(r"//"),
+        "javascript": re.compile(r"//"),
+    }
+    _COMMENT_ONLY_LINE = {
+        "python":     re.compile(r"^\s*#"),
+        "java":       re.compile(r"^\s*(?://|/\*|\*)"),
+        "csharp":     re.compile(r"^\s*(?://|/\*|\*)"),
+        "javascript": re.compile(r"^\s*(?://|/\*|\*)"),
+    }
+
+    def _strip_comments(self, lines: list) -> list:
+        """
+        Returns a copy of *lines* with comment content removed so line rules
+        do not fire on commented-out code — the single largest source of
+        false positives in practice (students commonly leave the vulnerable
+        line behind as a comment after fixing it).
+
+        Heuristics (documented trade-offs):
+          * Python: full-line ``#`` comments are blanked; inline ``#`` tails
+            are stripped, except when preceded by a quote character (a rough
+            guard against URLs/strings containing ``#``).
+          * C-style languages: ``/* ... */`` blocks are tracked across lines;
+            ``//`` tails are stripped, except inside string literals
+            (single/double quotes are tracked per line).
+          * Comment content never yields findings, but line NUMBERS are
+            preserved 1:1 so reported findings still point at real lines.
+        """
+        out = []
+        in_block = False
+        line_comment_re = self._LINE_COMMENT.get(self.language)
+        only_re = self._COMMENT_ONLY_LINE.get(self.language)
+        c_style = self.language in ("java", "csharp", "javascript")
+
+        for raw in lines:
+            if not raw.strip():
+                out.append(raw)
+                continue
+
+            # Pure comment lines — cheap and exact, and safe for all languages.
+            if only_re and only_re.match(raw):
+                out.append("")
+                continue
+
+            if not c_style:
+                # Python (and unknown languages): strip an inline # tail
+                # unless it looks like it is inside a string literal.
+                if line_comment_re:
+                    m = line_comment_re.search(raw)
+                    if m and m.start() > 0 and raw[m.start() - 1] not in "'\"":
+                        out.append(raw[:m.start()])
+                        continue
+                out.append(raw)
+                continue
+
+            # C-style languages: track /* */ state across lines.
+            line = raw
+            if in_block:
+                close = self._BLOCK_COMMENT_CLOSE.search(line)
+                if close:
+                    line = line[close.end():]
+                    in_block = False
+                else:
+                    out.append("")
+                    continue
+
+            # Remove complete /* ... */ spans and open-ended spans on this line.
+            rebuilt = []
+            i = 0
+            quote = None
+            n = len(line)
+            while i < n:
+                ch = line[i]
+                if quote:
+                    rebuilt.append(ch)
+                    if ch == "\\" and i + 1 < n:
+                        rebuilt.append(line[i + 1])
+                        i += 2
+                        continue
+                    if ch == quote:
+                        quote = None
+                    i += 1
+                    continue
+                if ch in "'\"":
+                    quote = ch
+                    rebuilt.append(ch)
+                    i += 1
+                    continue
+                if ch == "/" and i + 1 < n and line[i + 1] == "*":
+                    close = self._BLOCK_COMMENT_CLOSE.search(line, i + 2)
+                    if close:
+                        i = close.end()
+                        continue
+                    in_block = True
+                    break
+                if ch == "/" and i + 1 < n and line[i + 1] == "/":
+                    break  # rest of line is a comment
+                rebuilt.append(ch)
+                i += 1
+            out.append("".join(rebuilt))
+
+        return out
+
     def _apply_line_rules(self, lines: list) -> list:
         """
-        Matches each rule's regex pattern against every line of source.
+        Matches each rule's regex pattern against source lines.
         Rules with pattern=None are skipped here (file-level only).
+
+        Two passes, because the rule set mixes two intents:
+          * PASS 1 — ``comment_rule`` rules (e.g. TODO/FIXME comments) run
+            against the ORIGINAL lines: their whole point is to find text
+            inside comments.
+          * PASS 2 — all other rules run against comment-stripped lines so
+            commented-out code (``# os.system(...)`` left behind after a
+            fix) no longer produces security findings.
         """
         findings = []
-        applicable = [r for r in self._rules if r.get("pattern") is not None]
+        applicable   = [r for r in self._rules if r.get("pattern") is not None]
+        comment_only = [r for r in applicable if r.get("comment_rule")]
+        code_rules   = [r for r in applicable if not r.get("comment_rule")]
 
+        # PASS 1 — comment-content rules against the raw source
         for line_idx, raw_line in enumerate(lines):
+            if not raw_line.strip():
+                continue
+            for rule in comment_only:
+                if self._rule_matches(rule, raw_line):
+                    findings.append(
+                        self._build_finding(rule, line_idx + 1, line_idx + 1, raw_line)
+                    )
+
+        # PASS 2 — code rules against comment-stripped source
+        code_lines = self._strip_comments(lines)
+        for line_idx, raw_line in enumerate(code_lines):
             line_num = line_idx + 1
             stripped = raw_line.strip()
 
-            # Skip blank lines and pure comment lines (reduce false positives)
+            # Skip blank lines and comment-only lines (reduce false positives)
             if not stripped:
                 continue
 
-            for rule in applicable:
-                pattern = rule["pattern"]
-                if not pattern:
-                    continue
-                try:
-                    match = pattern.search(raw_line)
-                except re.error:
-                    continue
-
-                if match:
-                    findings.append(self._build_finding(rule, line_num, line_num, raw_line))
+            for rule in code_rules:
+                if self._rule_matches(rule, raw_line):
+                    findings.append(
+                        self._build_finding(rule, line_num, line_num, raw_line)
+                    )
 
         return findings
+
+    @staticmethod
+    def _rule_matches(rule: dict, line: str) -> bool:
+        """Apply a rule's regex to a line; a broken pattern never crashes analysis."""
+        pattern = rule.get("pattern")
+        if not pattern:
+            return False
+        try:
+            return pattern.search(line) is not None
+        except re.error:
+            return False
 
     # ── File-Level Checks ─────────────────────────────────────────────────
 

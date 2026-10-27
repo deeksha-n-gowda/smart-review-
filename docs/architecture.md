@@ -3,7 +3,7 @@
 ## Overview
 
 CodeLens is a four-service architecture designed to demonstrate a realistic
-multi-language code review system with explainable AI analysis.
+multi-language code review system with explainable, rule-based analysis.
 
 ```
 Browser
@@ -14,7 +14,7 @@ Browser
 │           Django Backend (Python)            │
 │                                              │
 │  ┌──────────────┐   ┌─────────────────────┐  │
-│  │  REST API    │   │   ML Pipeline       │  │
+│  │  REST API    │   │   Analysis Pipeline │  │
 │  │  (api/)      │   │   (ml/)             │  │
 │  │              │   │                     │  │
 │  │  /upload     │──▶│  CodeAnalyzer       │  │

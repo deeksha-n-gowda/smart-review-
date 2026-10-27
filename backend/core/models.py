@@ -75,7 +75,29 @@ class Project(models.Model):
 
     Example: A student uploads their entire assignment repo — each .py/.java file
     becomes a CodeFile under one Project.
+
+    Ownership:
+        Every project created through the API is owned by exactly one user.
+        All read/write endpoints scope their querysets by owner, so one user
+        can never see or modify another user's projects or source code.
+        Deleting a user cascades to their projects (and their encrypted
+        source and findings) so account deletion really removes the data.
+        ``owner`` is nullable only so that rows created before accounts
+        existed keep working in the admin; such rows are visible to staff
+        only (API querysets filter on ``owner=<request.user>``).
     """
+
+    owner = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="projects",
+        help_text=(
+            "User who owns this project. Null only for legacy rows created "
+            "before authentication existed; those are admin-visible only."
+        ),
+    )
 
     id = models.UUIDField(
         primary_key=True,
@@ -214,7 +236,7 @@ class CodeFile(models.Model):
     risk_score = models.FloatField(
         null=True,
         blank=True,
-        help_text="ML-assigned risk score (0.0–1.0). Null until analysis completes.",
+        help_text="Rule-based risk score (0.0–1.0). Null until analysis completes.",
     )
     analysis_duration_ms = models.PositiveIntegerField(
         null=True,
@@ -249,13 +271,21 @@ class CodeFile(models.Model):
     # Encryption helpers
     # ------------------------------------------------------------------
 
-    def set_source(self, plaintext: str):
+    def set_source(self, plaintext: str, save: bool = True):
         """
         Encrypts and stores the given plaintext source code.
         Also updates line_count and size_bytes.
 
+        PERSISTS the ciphertext when the row already exists in the DB
+        (``save=True``, the default). Earlier versions only mutated the
+        in-memory instance, so callers that forgot ``save()`` wrote rows
+        whose encrypted_source was silently empty — a data-loss bug
+        (regression-covered by tests/test_reliability.py).
+
         Args:
             plaintext: The raw source code string (UTF-8).
+            save:      Persist immediately when the row already has a PK.
+                       Pass False to batch the write with your own save().
         """
         from security.encryption import AESCipher  # local import avoids circular deps
 
@@ -264,6 +294,8 @@ class CodeFile(models.Model):
         self.line_count = plaintext.count("\n") + 1
         self.size_bytes = len(plaintext.encode("utf-8"))
         logger.debug("CodeFile %s: stored %d bytes encrypted.", self.filename, self.size_bytes)
+        if save and self.pk is not None:
+            self.save(update_fields=["encrypted_source", "line_count", "size_bytes"])
 
     def get_decrypted_source(self) -> str:
         """
@@ -332,12 +364,13 @@ class Vulnerability(models.Model):
     """
     A specific issue found in a CodeFile at a particular line (or range of lines).
 
-    Each Vulnerability is produced by the ML analysis pipeline and describes:
+    Each Vulnerability is produced by the rule-based analysis pipeline and
+    describes:
         - WHERE the issue is (line numbers)
         - WHAT the issue is (title, description, category)
         - HOW severe it is (severity)
         - WHAT to do about it (recommendation)
-        - HOW confident the model is (confidence_score)
+        - HOW confident the detector is (confidence_score)
 
     Vulnerabilities link to Explanations for the XAI side of the system.
     """
@@ -385,10 +418,10 @@ class Vulnerability(models.Model):
         help_text="How critical this issue is.",
     )
 
-    # --- ML output ---
+    # --- Detector output ---
     confidence_score = models.FloatField(
         default=1.0,
-        help_text="Model confidence in this finding (0.0–1.0).",
+        help_text="Detector confidence in this finding (0.0–1.0).",
     )
     rule_id = models.CharField(
         max_length=100,

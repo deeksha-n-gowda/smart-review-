@@ -60,12 +60,18 @@ def pytest_configure(config):
         "django.contrib.auth.hashers.MD5PasswordHasher",
     ]
 
-    # Use high throttle rates in tests so they don't interfere with tests
+    # Use high throttle rates in tests so they don't interfere with tests.
+    # MERGE into the existing rates rather than replacing the dict — a
+    # wholesale replacement drops scoped rates (e.g. the "auth" scope used
+    # by login/register) and ScopedRateThrottle then raises KeyError.
+    _existing_rates = django_settings.REST_FRAMEWORK.get("DEFAULT_THROTTLE_RATES", {})
     django_settings.REST_FRAMEWORK = {
         **django_settings.REST_FRAMEWORK,
         "DEFAULT_THROTTLE_RATES": {
+            **_existing_rates,
             "anon": "10000/minute",
             "user": "10000/minute",
+            "auth": "10000/minute",
         },
     }
 

@@ -385,7 +385,10 @@ JAVA_SERVICE_RESPONSE = {
 class TestUploadWithEnrichment(TestCase):
 
     def setUp(self):
+        from django.contrib.auth.models import User
+        user = User.objects.create_user("enrich", password="Str0ngPass!x9")
         self.client = Client()
+        self.client.force_login(user)
         resp = self.client.post(
             "/api/v1/projects/",
             data=json.dumps({"name": "Enrichment Project"}),

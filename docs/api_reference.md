@@ -1,8 +1,37 @@
-# CodeLens REST API Reference
+# Smart Review REST API Reference
 
 Base URL: `http://localhost:8000/api/v1`
 
 All responses are JSON. All UUIDs are version 4.
+
+## Authentication
+
+Every **data** endpoint (projects, files, source, vulnerabilities,
+explanations) requires a logged-in session. Only `/health/`, `/auth/*` and
+the schema/docs endpoints are public. Unauthenticated data requests return
+`401`; requests for **another user's** resource return `404`, identical to
+a non-existent UUID.
+
+```bash
+# Register (or POST /auth/login/)
+curl -c jar.txt -X POST http://localhost:8000/api/v1/auth/register/ \
+  -H "Content-Type: application/json" \
+  -d '{"username": "alice", "password": "Str0ngPass!x9"}'
+
+# Unsafe methods need the CSRF cookie echoed in a header
+csrf=$(grep -o 'csrftoken.*' jar.txt | awk '{print $NF}')
+curl -b jar.txt -X POST http://localhost:8000/api/v1/projects/ \
+  -H "Content-Type: application/json" -H "X-CSRFToken: $csrf" \
+  -d '{"name": "My Project"}'
+```
+
+| Method | Endpoint | Auth | Description |
+|---|---|---|---|
+| POST | `/auth/register/` | public | Create account + session (throttled 10/min) |
+| POST | `/auth/login/` | public | Sign in (throttled 10/min) |
+| POST | `/auth/logout/` | session | Sign out |
+| GET | `/auth/me/` | session | Current user or 401 |
+| GET | `/auth/csrf/` | public | Ensure the CSRF cookie is set |
 
 ---
 
@@ -12,7 +41,7 @@ All responses are JSON. All UUIDs are version 4.
 ```json
 {
   "status": "ok",
-  "service": "AI Code Review Assistant",
+  "service": "Smart Review — Rule-Based Code Review Service",
   "version": "1.0.0",
   "database": "connected"
 }

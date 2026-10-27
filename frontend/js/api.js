@@ -24,7 +24,33 @@ const BASE_URL = `${window.location.origin}/api/v1`;
 // How long to wait before aborting a request (ms)
 const DEFAULT_TIMEOUT_MS = 30_000;
 
-// ─── Error Class ─────────────────────────────────────────────────────────────
+// ─── CSRF Helpers ────────────────────────────────────────────────────────────
+
+/**
+ * Read the csrftoken cookie Django sets (mirrors Django's js-cookie helper).
+ * Session-authenticated unsafe requests must echo it in X-CSRFToken.
+ */
+export function readCookie(name) {
+  for (const part of document.cookie ? document.cookie.split(";") : []) {
+    const [key, ...rest] = part.trim().split("=");
+    if (key === name) return decodeURIComponent(rest.join("=") || "");
+  }
+  return null;
+}
+
+/** Ensure the CSRF cookie exists, then return it (needed before login POSTs). */
+export async function ensureCsrfToken() {
+  let token = readCookie("csrftoken");
+  if (!token) {
+    await fetch(`${BASE_URL}/auth/csrf/`, { credentials: "same-origin" });
+    token = readCookie("csrftoken");
+  }
+  return token;
+}
+
+const UNSAFE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+
+// ─── Error Class ───────────────────────────────────────────────────────────────────────
 
 /**
  * Typed API error — carries the HTTP status and server message.
@@ -69,6 +95,12 @@ async function request(path, options = {}) {
     ...fetchOptions.headers,
   };
 
+  // Session auth: echo the CSRF cookie on unsafe methods (set by Django).
+  if (UNSAFE_METHODS.has((fetchOptions.method || "GET").toUpperCase())) {
+    const csrf = readCookie("csrftoken");
+    if (csrf && !headers["X-CSRFToken"]) headers["X-CSRFToken"] = csrf;
+  }
+
   // Don't force Content-Type on FormData (browser sets multipart boundary automatically)
   if (!(fetchOptions.body instanceof FormData)) {
     headers["Content-Type"] = "application/json";
@@ -77,6 +109,7 @@ async function request(path, options = {}) {
   let response;
   try {
     response = await fetch(url, {
+      credentials: "same-origin",   // send the session cookie
       ...fetchOptions,
       headers,
       signal: controller.signal,
@@ -102,6 +135,10 @@ async function request(path, options = {}) {
 
   // Treat 4xx / 5xx as errors
   if (!response.ok) {
+    // Let the app react to "session expired" (auth pages listen for this).
+    if (response.status === 401) {
+      window.dispatchEvent(new CustomEvent("api:unauthorized", { detail: { path } }));
+    }
     const detail  = body?.detail || body?.error || (typeof body === "string" ? body : "Unknown error");
     const message = `[${response.status}] ${detail}`;
     throw new ApiError(message, response.status, body);
@@ -121,6 +158,43 @@ const postForm = (path, formData, opts = {}) =>
 // ─── API Surface ─────────────────────────────────────────────────────────────
 
 export const api = {
+
+  // ── Authentication ────────────────────────────────────────────────────────
+
+  /**
+   * GET /auth/me/ — current session user.
+   * @returns {Promise<{id:string, username:string, email:string}>}
+   * @throws {ApiError} 401 when not signed in
+   */
+  me() {
+    return get("/auth/me/");
+  },
+
+  /**
+   * POST /auth/login/ — sign in with username + password.
+   * @returns {Promise<{id:string, username:string}>}
+   */
+  async login(username, password) {
+    await ensureCsrfToken();          // guarantees the csrftoken cookie exists
+    return post("/auth/login/", { username, password });
+  },
+
+  /**
+   * POST /auth/register/ — create an account (signed in on success).
+   * @returns {Promise<{id:string, username:string}>}
+   */
+  async register(username, password, email = "") {
+    await ensureCsrfToken();
+    return post("/auth/register/", { username, password, email });
+  },
+
+  /**
+   * POST /auth/logout/ — end the session (idempotent).
+   */
+  async logout() {
+    await ensureCsrfToken();
+    return post("/auth/logout/", {});
+  },
 
   // ── Health ──────────────────────────────────────────────────────────────
 
@@ -218,7 +292,10 @@ export const api = {
 
         xhr.open("POST", `${BASE_URL}/projects/${projectId}/upload/`);
         xhr.setRequestHeader("Accept", "application/json");
+        const csrf = readCookie("csrftoken");
+        if (csrf) xhr.setRequestHeader("X-CSRFToken", csrf);
         xhr.timeout = 60_000;  // 60 second timeout for file uploads
+        xhr.withCredentials = true;  // session cookie
         xhr.send(formData);
       });
     }

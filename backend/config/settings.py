@@ -17,6 +17,12 @@ import base64
 from pathlib import Path
 from dotenv import load_dotenv
 
+from config.secrets import (          # strict secret handling — no insecure
+    require_secret,                   # fallbacks, actionable failure messages
+    load_aes_key,
+    SECRET_KEY_HINT,
+)
+
 # ---------------------------------------------------------------------------
 # Base directory — this is /backend/
 # ---------------------------------------------------------------------------
@@ -30,11 +36,10 @@ load_dotenv(BASE_DIR.parent / ".env")
 # ---------------------------------------------------------------------------
 # Security
 # ---------------------------------------------------------------------------
-SECRET_KEY = os.environ.get(
-    "SECRET_KEY",
-    # Fallback dev key — NEVER use this in production
-    "django-insecure-change-this-in-production"
-)
+# REQUIRED. There is deliberately no fallback: a missing or placeholder
+# SECRET_KEY aborts startup (ImproperlyConfigured) instead of silently
+# running with a publicly-known key. See config/secrets.py.
+SECRET_KEY = require_secret("SECRET_KEY", os.environ.get("SECRET_KEY"), SECRET_KEY_HINT)
 
 DEBUG = os.environ.get("DEBUG", "True").lower() in ("true", "1", "yes")
 
@@ -72,6 +77,13 @@ CSRF_TRUSTED_ORIGINS = [
 ]
 if RENDER_EXTERNAL_HOSTNAME:
     CSRF_TRUSTED_ORIGINS.append(f"https://{RENDER_EXTERNAL_HOSTNAME}")
+
+# Local development origins — session-authenticated POSTs (login, upload)
+# from the runserver origin must pass CSRF's Origin check.
+if DEBUG:
+    for _dev_origin in ("http://localhost:8000", "http://127.0.0.1:8000"):
+        if _dev_origin not in CSRF_TRUSTED_ORIGINS:
+            CSRF_TRUSTED_ORIGINS.append(_dev_origin)
 
 
 # ---------------------------------------------------------------------------
@@ -164,10 +176,13 @@ else:
 # ---------------------------------------------------------------------------
 AUTH_PASSWORD_VALIDATORS = [
     {
-        "NAME": "django.contrib.auth.password_validation.UserAttributePasswordValidator",
+        # NB: the correct class name is UserAttributeSimilarityValidator —
+        # the previous "UserAttributePasswordValidator" did not exist, so
+        # ANY call to validate_password() raised ImproperlyConfigured.
+        "NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator",
     },
     {
-        "NAME": "django.contrib.auth.password_validation.MinimumLengthPasswordValidator",
+        "NAME": "django.contrib.auth.password_validation.MinimumLengthValidator",
     },
     {
         "NAME": "django.contrib.auth.password_validation.CommonPasswordValidator",
@@ -206,27 +221,40 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 # ---------------------------------------------------------------------------
 # File upload limits
 # ---------------------------------------------------------------------------
-# Maximum size of uploaded code files (1 MB by default)
+# Maximum size of a single uploaded code file (1 MB by default)
 MAX_CODE_FILE_SIZE_BYTES = int(os.environ.get("MAX_CODE_FILE_SIZE_BYTES", 1_048_576))
+# Bulk-upload guard rails — a single request must not be able to queue
+# unbounded files/bytes (each file is analysed synchronously in-request,
+# so these also bound request duration).
+MAX_BULK_FILE_COUNT = int(os.environ.get("MAX_BULK_FILE_COUNT", 50))
+MAX_BULK_TOTAL_BYTES = int(os.environ.get("MAX_BULK_TOTAL_BYTES", 20 * 1024 * 1024))
 
 
 # ---------------------------------------------------------------------------
-# AES Encryption key
+# AES Encryption key (AES-256-GCM at rest)
 # ---------------------------------------------------------------------------
-# AES encryption key (32 bytes for AES-256) — loaded from env as base64
-AES_SECRET_KEY = os.environ.get("AES_SECRET_KEY", "gV9r02DLBMHdCLyfZNeRqKc7sAMA5hmkkdKYKqCy8R8=")
-AES_SECRET_KEY_BYTES = base64.b64decode(AES_SECRET_KEY)
+# REQUIRED, validated strictly: must be base64 that decodes to exactly 32
+# bytes, and must not be a placeholder or a value that was ever committed
+# to the repository (those are public and treated as compromised).
+# Failure raises ImproperlyConfigured at startup — fail safely, never guess.
+AES_SECRET_KEY = os.environ.get("AES_SECRET_KEY")
+AES_SECRET_KEY_BYTES = load_aes_key(AES_SECRET_KEY)
 
 
 # ---------------------------------------------------------------------------
 # Django REST Framework Configuration
 # ---------------------------------------------------------------------------
 REST_FRAMEWORK = {
+    # Session auth (cookie) with a WWW-Authenticate header so unauthenticated
+    # callers get 401 ("log in") rather than 403 ("forbidden").
     "DEFAULT_AUTHENTICATION_CLASSES": [
-        "rest_framework.authentication.SessionAuthentication",
+        "api.authentication.SessionAuthentication",
     ],
+    # DENY BY DEFAULT: every endpoint requires a logged-in user unless it
+    # explicitly opts out with permission_classes=[AllowAny] (health check,
+    # auth endpoints, schema/docs).
     "DEFAULT_PERMISSION_CLASSES": [
-        "rest_framework.permissions.AllowAny",
+        "rest_framework.permissions.IsAuthenticated",
     ],
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
     "PAGE_SIZE": 25,
@@ -237,13 +265,31 @@ REST_FRAMEWORK = {
     "DEFAULT_THROTTLE_RATES": {
         "anon": "50/minute",
         "user": "100/minute",
+        # Login/registration brute-force protection (ScopedRateThrottle).
+        "auth": "10/minute",
     },
 }
+
+# Session-authenticated requests must carry a CSRF token for unsafe methods.
+# The frontend reads the csrftoken cookie set by the auth endpoints.
+# CORS: only the explicitly allowed origins may send credentials.
+CORS_ALLOWED_ORIGINS = [
+    o.strip()
+    for o in os.environ.get("CORS_ALLOWED_ORIGINS", "").split(",")
+    if o.strip()
+]
+CORS_ALLOW_CREDENTIALS = True
 
 SPECTACULAR_SETTINGS = {
     "TITLE": "Smart Review API",
     "VERSION": "2.0.0",
-    "DESCRIPTION": "AI-Powered Code Review Assistant — enterprise-grade code analysis",
+    # Accurate description — rule-based static analysis, not a trained model.
+    "DESCRIPTION": (
+        "Smart Review API — rule-based multi-language static analysis with "
+        "illustrative SHAP/LIME-style explanations. "
+        "All data endpoints require login (session cookie) and are scoped "
+        "to the owning user."
+    ),
     "SECRET_KEY": os.environ.get("SECRET_KEY"),
     "SERVE_PERMISSION_CLASSES": ["rest_framework.permissions.AllowAny"],
     "SWAGGER_UI_URL": "/api/docs/",

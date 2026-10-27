@@ -85,7 +85,7 @@
         "name": "Which programming languages does Smart Review support?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "Python (.py), Java (.java), C# (.cs) and JavaScript (.js, .mjs) are supported today. Each language has its own rule set and parser: Python is analysed with its AST and pylint, Java with javalang, and the C# and JavaScript analysers use dedicated pattern and structure checks. You can mix languages inside the same project, and each file is scored independently."
+          "text": "Python (.py), Java (.java), C# (.cs) and JavaScript (.js, .mjs) are supported today. Each language has its own rule set: Python is also analysed with its AST for structural checks, and Java and C# can optionally send files to local compiler services (javac and Roslyn) whose diagnostics are merged into the findings. You can mix languages inside the same project, and each file is scored independently."
         }
       },
       {
@@ -93,7 +93,7 @@
         "name": "What does explainable AI mean here - what are SHAP and LIME?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "A black-box risk score is not actionable. Smart Review shows why a file was scored that way. SHAP (SHapley Additive exPlanations) attributes the risk score across the individual features that produced it, and LIME (Local Interpretable Model Explanations) explains each finding locally by examining the exact lines around the flagged code. SHAP gives the file-level picture, LIME gives the line-level reason. Both are in the Detail tab of the analysis panel."
+          "text": "A black-box risk score is not actionable. Smart Review shows why a file was scored that way. Each finding carries an explanation in the SHAP (SHapley Additive exPlanations) format, attributing the score across the rule features that produced it, plus a LIME (Local Interpretable Model Explanations) style local view of the exact lines involved. The explanations are computed deterministically from the rule weights - there is no trained model behind the score."
         }
       },
       {
@@ -101,7 +101,7 @@
         "name": "Is Smart Review free? Do I need an account or a credit card?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "Yes. Smart Review is free, and you do not need to sign up, create an account or enter a credit card. Create a project, upload your files and the analysis runs immediately. There is no trial timer and no feature gate on the vulnerability report, the explainability charts or the PDF export."
+          "text": "Yes, it is free and no credit card is needed. You do need a free account: every project and uploaded file belongs to the account that created it, so only you can view, re-analyze or delete your code. Registration takes a username and a password."
         }
       },
       {
@@ -145,8 +145,7 @@
     <a href="/" style="display:flex; align-items:center; gap:var(--space-2); text-decoration:none; color:inherit;">
       <div class="logo-icon" aria-hidden="true">CL</div>
       <div>
-        <span>Smart Review</span>
-        <span class="logo-sub">AI Powered Code Review Assistant</span>
+        <span>Smart Review</span>          <span class="logo-sub">Rule-Based Code Review Assistant</span>
       </div>
     </a>
   </div>
@@ -407,11 +406,11 @@
           <summary>What is AI code review, and how is it different from a manual review?</summary>
           <p>
             A manual review is limited by time and attention, and rarely checks every
-            branch of every function. AI code review applies the same rule set to every
-            file consistently. It does not replace a human reviewer — it removes the
-            mechanical work so the reviewer can focus on architecture, business logic
-            and trade-offs. Smart Review gives you both: a machine-checked baseline
-            plus an explanation of why each finding matters.
+            branch of every function. Automated code review applies the same rule set
+            to every file consistently. It does not replace a human reviewer — it
+            removes the mechanical work so the reviewer can focus on architecture,
+            business logic and trade-offs. Smart Review gives you both: a
+            machine-checked baseline plus an explanation of why each finding matters.
           </p>
         </details>
 
@@ -432,11 +431,11 @@
           <p>
             Python (<code>.py</code>), Java (<code>.java</code>), C#
             (<code>.cs</code>) and JavaScript (<code>.js</code>, <code>.mjs</code>)
-            are supported today. Each language has its own rule set and parser: Python
-            is analysed with its AST and pylint, Java with javalang, and the C# and
-            JavaScript analysers use dedicated pattern and structure checks. You can
-            mix languages inside the same project, and each file is scored
-            independently.
+            are supported today. Each language has its own rule set: Python is also
+            analysed with its AST for structural checks, and Java and C# can
+            optionally send files to local compiler services (javac and Roslyn)
+            whose diagnostics are merged into the findings. You can mix languages
+            inside the same project, and each file is scored independently.
           </p>
         </details>
 
@@ -445,20 +444,20 @@
           <p>
             A black-box risk score is not actionable. Smart Review shows <em>why</em> a
             file was scored that way. <strong>SHAP</strong> attributes the risk score
-            across the individual features that produced it, and <strong>LIME</strong>
-            explains each finding locally by examining the exact lines around the
-            flagged code. SHAP gives the file-level picture, LIME gives the
-            line-level reason. Both are in the Detail tab of the analysis panel.
+            across the individual rule features that produced it, and <strong>LIME</strong>
+            style explanations describe the exact lines involved. Both are computed
+            deterministically from the rule weights — there is no trained model behind
+            the score.
           </p>
         </details>
 
         <details class="faq-item">
           <summary>Is Smart Review free? Do I need an account or a credit card?</summary>
           <p>
-            Yes. Smart Review is free, and you do not need to sign up, create an
-            account or enter a credit card. Create a project, upload your files and
-            the analysis runs immediately. There is no trial timer and no feature gate
-            on the vulnerability report, the explainability charts or the PDF export.
+            Yes, it is free and no credit card is needed. You do need a free account:
+            every project and uploaded file belongs to the account that created it, so
+            only you can view, re-analyze or delete your code. Registration takes a
+            username and a password.
           </p>
         </details>
 
