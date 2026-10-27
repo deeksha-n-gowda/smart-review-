@@ -60,14 +60,25 @@ services:
     depends_on:
       db:
         condition: service_healthy
+    # Secrets come from the repo-root .env (gitignored) — Compose only reads
+    # .env next to this file for ${...} interpolation, so the real keys are
+    # injected here instead. SECRET_KEY / AES_SECRET_KEY are deliberately NOT
+    # listed under `environment:` below: an `environment` entry would
+    # override these files, and the old insecure defaults are gone on
+    # purpose — config/secrets.py refuses to boot with a placeholder or a
+    # previously committed key. Create the file first: cp .env.example .env
+    # Later files win, so docker/.env (if present) overrides the root .env.
+    env_file:
+      - path: ../.env
+        required: false
+      - path: .env
+        required: false
     environment:
       <<: *common-env
       DJANGO_SETTINGS_MODULE: config.settings
-      SECRET_KEY:             ${SECRET_KEY:-django-insecure-change-me-in-production}
       DEBUG:                  ${DEBUG:-False}
       ALLOWED_HOSTS:          ${ALLOWED_HOSTS:-localhost,127.0.0.1,django}
       DATABASE_URL:           postgresql://codelens:${DB_PASSWORD:-codelens_dev_password}@db:5432/code_review_db
-      AES_SECRET_KEY:         ${AES_SECRET_KEY:-}
       JAVA_SERVICE_HOST:      java
       JAVA_SERVICE_PORT:      9090
       CSHARP_PIPE_NAME:       CodeReviewDaemonPipe

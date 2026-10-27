@@ -22,7 +22,9 @@ pip-wheel-metadata/
 *.sqlite3
 local_settings.py
 /staticfiles/
+backend/staticfiles/
 /mediafiles/
+backend/mediafiles/
 
 # --- Environment ---
 .env

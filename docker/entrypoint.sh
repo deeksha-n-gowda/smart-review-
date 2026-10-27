@@ -59,6 +59,20 @@ if [ "$RUN_MIGRATIONS" = "true" ]; then
     echo "[entrypoint] Migrations complete."
 fi
 
+# ── Ensure static files exist ─────────────────────────────────────────────────
+# The compose dev setup bind-mounts ../backend over /app, which shadows the
+# /app/staticfiles directory baked into the image. When DEBUG=False WhiteNoise
+# then has nothing to serve (admin CSS and /static/* 404). collectstatic is
+# idempotent; the marker file keeps it off the hot path on later starts.
+if [ ! -f "$STATIC_ROOT/.collected" ]; then
+    echo "[entrypoint] Collecting static files into ${STATIC_ROOT:-/app/staticfiles}..."
+    if python manage.py collectstatic --noinput --clear; then
+        touch "${STATIC_ROOT:-/app/staticfiles}/.collected"
+    else
+        echo "[entrypoint] Warning: collectstatic failed (continuing)."
+    fi
+fi
+
 # ── Create Django superuser if env vars are set ───────────────────────────────
 if [ -n "$DJANGO_SUPERUSER_USERNAME" ] && [ -n "$DJANGO_SUPERUSER_PASSWORD" ] && [ -n "$DJANGO_SUPERUSER_EMAIL" ]; then
     echo "[entrypoint] Creating superuser '$DJANGO_SUPERUSER_USERNAME'..."

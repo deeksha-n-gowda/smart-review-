@@ -83,7 +83,16 @@ ENV PORT=8000
 
 # Collect static files — strict: a silent failure here means no admin CSS in
 # production.
-RUN python manage.py collectstatic --noinput --clear
+#
+# collectstatic imports config.settings, which now fails fast when
+# SECRET_KEY / AES_SECRET_KEY are missing or insecure (config/secrets.py).
+# The values below are generated fresh for this single build layer: they are
+# not persisted into the image ENV and are not the keys the running container
+# uses (those come from .env at `docker run` / from Render at deploy). Nothing
+# written into staticfiles embeds them.
+RUN SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(50))')" \
+    AES_SECRET_KEY="$(python -c 'import base64, os; print(base64.b64encode(os.urandom(32)).decode())')" \
+    python manage.py collectstatic --noinput --clear
 
 # Expose Django port
 EXPOSE 8000
