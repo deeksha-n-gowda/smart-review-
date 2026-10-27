@@ -82,6 +82,36 @@ demonstrating how attribution output is surfaced in a review UI.
 - Returns Roslyn diagnostics, code metrics, and pattern-based findings
 - Supports both HTTP mode (default) and Named Pipe mode (VS Code simulation)
 
+### AI Review Engine (`backend/ai/`, opt-in, local Ollama)
+
+A **separate** engine beside `ml/` — it never participates in static
+analysis and static analysis never waits on it.
+
+```
+ai/config.py   settings/env wiring + loopback-only privacy guard
+ai/client.py   timeout-bounded HTTP client for /api/generate (no credentials)
+ai/schema.py   strict validation of model JSON → structured findings
+ai/review.py   prompt build (untrusted-data framing) + orchestration
+ai/merge.py    correlation of static findings with AI findings
+```
+
+- **Trigger:** explicit `POST /api/v1/files/<id>/ai-review/` from the AI tab
+  (owner-only, scoped throttle 10/min). Upload and `/analyze/` are unaffected.
+- **Storage:** findings go to the `AIReview` model (`JSONField`), never to
+  `Vulnerability` — so model output can never masquerade as a confirmed
+  finding. Only the corroboration step writes back, setting
+  `Vulnerability.engine_source` to `static` or `corroborated`.
+- **Labels:** `static` (rules only) · `ai` (model suggestion, unverified) ·
+  `corroborated` (both engines, matched by title overlap ± line proximity).
+- **Failure mapping:** `AiDisabled→400`, `AiProtocolError/AiResponseInvalid→502`,
+  `AiUnavailable/AiConfigError→503`, `AiTimeout→504`, all with
+  `status="failed"` and no fabricated findings.
+- **Budgets:** `AI_TIMEOUT_SECONDS=110` (below gunicorn's 120 s kill),
+  `AI_MAX_TOKENS=600`, `AI_MAX_SOURCE_CHARS=8000` (oversized files are
+  truncated and flagged `source_truncated`).
+- **Transport:** loopback by default; `ai/config.py` refuses non-loopback
+  endpoints unless `AI_ALLOW_REMOTE=true`. No API keys exist anywhere.
+
 ## Data Flow — File Upload
 
 ```
@@ -118,12 +148,14 @@ All uploaded source code is stored encrypted using AES-256-GCM:
 ## Database Schema
 
 ```
-Project (1) ──────── (many) CodeFile
+Project (1) ──────── (many) CodeFile ── (0..1) AIReview
                                │
                        (many) Vulnerability (1) ── (1) Explanation
 ```
 
 All PKs are UUIDs (not sequential integers) to avoid enumeration attacks.
+`AIReview.findings` holds validated model suggestions; `Vulnerability`
+remains the deterministic record (`engine_source` = `static` / `corroborated`).
 
 ## Adding a New Language
 

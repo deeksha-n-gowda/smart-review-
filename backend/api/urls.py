@@ -20,6 +20,8 @@ POST /api/v1/projects/<uuid>/upload/              Upload + encrypt + analyze a f
 GET  /api/v1/files/<uuid>/                        File detail + vulnerability list
 POST /api/v1/files/<uuid>/analyze/                (Re-)trigger analysis
 GET  /api/v1/files/<uuid>/source/                 Decrypted source code
+GET  /api/v1/files/<uuid>/ai-review/               Stored AI review (owner only)
+POST /api/v1/files/<uuid>/ai-review/               Run an AI review (owner only)
 GET  /api/v1/vulnerabilities/<uuid>/              Vulnerability detail
 GET  /api/v1/vulnerabilities/<uuid>/explanation/  XAI explanation
 
@@ -68,6 +70,8 @@ urlpatterns = [
     path("files/<uuid:pk>/", views.CodeFileDetailView.as_view(), name="file-detail"),
     path("files/<uuid:pk>/analyze/", views.TriggerAnalysisView.as_view(), name="file-analyze"),
     path("files/<uuid:pk>/source/", views.CodeFileSourceView.as_view(), name="file-source"),
+    # AI review (opt-in; local inference — see ai/ package)
+    path("files/<uuid:pk>/ai-review/", views.AIReviewView.as_view(), name="file-ai-review"),
 
     # Vulnerabilities
     path("vulnerabilities/<uuid:pk>/", views.VulnerabilityDetailView.as_view(), name="vuln-detail"),

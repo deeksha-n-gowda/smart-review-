@@ -360,6 +360,86 @@ class CodeFile(models.Model):
 # 3. Vulnerability
 # ---------------------------------------------------------------------------
 
+class AIReview(models.Model):
+    """
+    Result of an explicit AI review of one CodeFile (local LLM inference).
+
+    Deliberately separate from ``Vulnerability``: static findings are
+    produced by deterministic rules, AI findings are *suggestions* that a
+    human (or the corroboration step) must accept. Keeping them in their
+    own table makes it impossible to present model output as a confirmed
+    vulnerability.
+
+    ``status`` values mirror the honest-outcome rule: a failed review is
+    stored as ``failed`` with the reason — never as an empty "successful"
+    result.
+    """
+
+    class Status(models.TextChoices):
+        PENDING  = "pending",  "Pending"
+        COMPLETE = "complete", "Complete"
+        FAILED   = "failed",   "Failed"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    code_file = models.OneToOneField(
+        CodeFile,
+        on_delete=models.CASCADE,
+        related_name="ai_review",
+        help_text="The file that was reviewed by the AI engine.",
+    )
+    status = models.CharField(
+        max_length=12,
+        choices=Status.choices,
+        default=Status.PENDING,
+        help_text="Outcome of the last AI review attempt.",
+    )
+    provider = models.CharField(
+        max_length=50, blank=True, default="",
+        help_text="Engine provider, e.g. 'ollama'.",
+    )
+    model = models.CharField(
+        max_length=100, blank=True, default="",
+        help_text="Model that produced the review, e.g. 'qwen3:8b'.",
+    )
+    findings = models.JSONField(
+        default=list, blank=True,
+        help_text="Validated AI findings (structured; engine_source='ai').",
+    )
+    error_message = models.TextField(
+        blank=True, default="",
+        help_text="Why the review failed (empty on success).",
+    )
+    duration_ms = models.PositiveIntegerField(
+        default=0,
+        help_text="Wall-clock duration of the inference call.",
+    )
+    source_truncated = models.BooleanField(
+        default=False,
+        help_text="True when the source exceeded AI_MAX_SOURCE_CHARS and was truncated before review — the review did not see the whole file.",
+    )
+    total_items = models.PositiveIntegerField(
+        default=0,
+        help_text="Number of items the model returned before validation.",
+    )
+    rejected_items = models.PositiveIntegerField(
+        default=0,
+        help_text="Number of model items discarded by validation.",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-updated_at"]
+        verbose_name = "AI Review"
+        verbose_name_plural = "AI Reviews"
+
+    def __str__(self):
+        return (
+            f"AIReview({self.status}: {self.code_file.filename!r}, "
+            f"model={self.model or '-'}, findings={len(self.findings or [])})"
+        )
+
+
 class Vulnerability(models.Model):
     """
     A specific issue found in a CodeFile at a particular line (or range of lines).
@@ -462,6 +542,23 @@ class Vulnerability(models.Model):
     )
 
     created_at = models.DateTimeField(auto_now_add=True)
+
+    # --- Engine provenance (static vs AI vs both) ---
+    # "static"       — produced by the deterministic rule engines only
+    # "corroborated" — an independent AI review reported the same issue
+    #                   at the same place (see ai/merge.py)
+    # AI-only suggestions are stored on AIReview, never as Vulnerability
+    # rows, so an unverified model output can never masquerade as a
+    # confirmed finding.
+    engine_source = models.CharField(
+        max_length=20,
+        choices=(
+            ("static", "Static analysis"),
+            ("corroborated", "Static + AI"),
+        ),
+        default="static",
+        help_text="Which engine(s) produced this finding.",
+    )
 
     class Meta:
         ordering = ["-severity", "line_start"]

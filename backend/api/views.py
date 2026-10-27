@@ -39,13 +39,14 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from core.models import (
-    Project, CodeFile, Vulnerability, Explanation,
+    Project, CodeFile, Vulnerability, Explanation, AIReview,
     ReviewStatus, ExplanationType,
 )
+from rest_framework.throttling import ScopedRateThrottle
 from .serializers import (
     ProjectListSerializer, ProjectDetailSerializer, ProjectCreateSerializer,
     CodeFileDetailSerializer, FileUploadSerializer,
-    VulnerabilityDetailSerializer, ExplanationSerializer,
+    VulnerabilityDetailSerializer, ExplanationSerializer, AIReviewSerializer,
 )
 
 logger = logging.getLogger(__name__)
@@ -615,6 +616,183 @@ class CodeFileSourceView(APIView):
             "line_count": code_file.line_count,
             "source": source,
         })
+
+
+# ---------------------------------------------------------------------------
+# AI review (opt-in, local inference)
+# ---------------------------------------------------------------------------
+#
+# Static analysis (run_analysis above) stays fully deterministic and never
+# waits on the model. This endpoint runs a *separate* AI review when the
+# user explicitly asks for one, stores its structured suggestions, and
+# labels which static findings the model independently corroborated.
+# Failures are reported as failures — no fabricated findings, ever.
+
+_AI_ERROR_STATUS = {
+    "AiDisabled":        (400, "AI review is disabled on this server."),
+    "AiConfigError":     (503, "AI review is misconfigured on this server."),
+    "AiUnavailable":     (503, "The AI provider is unavailable."),
+    "AiTimeout":         (504, "The AI provider did not answer in time."),
+    "AiProtocolError":   (502, "The AI provider returned an unusable response."),
+    "AiResponseInvalid": (502, "The AI provider returned no usable findings."),
+}
+
+
+def _corroborate(code_file, ai_findings):
+    """Label static findings the AI review independently agrees with.
+
+    Runs after a *successful* AI review only. Every static finding is
+    re-labelled from scratch so a re-review can never leave stale
+    "corroborated" badges behind.
+    """
+    from ai import correlate
+
+    static = [
+        {"id": str(vuln.id), "title": vuln.title, "line_start": vuln.line_start}
+        for vuln in code_file.vulnerabilities.all()
+    ]
+    merge = correlate(static, ai_findings)
+
+    with transaction.atomic():
+        for vuln in code_file.vulnerabilities.all():
+            label = merge.static_labels.get(str(vuln.id), "static")
+            if vuln.engine_source != label:
+                vuln.engine_source = label
+                vuln.save(update_fields=["engine_source"])
+
+    logger.info(
+        "AI corroboration for '%s': %s",
+        code_file.filename, merge.as_dict()["counts"],
+    )
+    return merge
+
+
+def _record_ai_failure(code_file, error):
+    """Persist a failed attempt without destroying earlier good findings.
+
+    ``status='failed'`` means *the most recent attempt failed*; any
+    findings still present are from the last successful review and are
+    labelled as such by ``updated_at``. Callers must key their display
+    off ``status`` — a failed review is never shown as a fresh result.
+    """
+    provider = model = ""
+    try:
+        from ai.config import get_config
+        cfg = get_config()
+        provider, model = cfg.provider, cfg.model
+    except Exception:
+        pass  # configuration itself may be what failed
+
+    review, _created = AIReview.objects.update_or_create(
+        code_file=code_file,
+        defaults={
+            "status": AIReview.Status.FAILED,
+            "error_message": str(error)[:2000],
+            "provider": provider,
+            "model": model,
+        },
+    )
+    return review
+
+
+class AIReviewView(APIView):
+    """
+    GET  /api/v1/files/<uuid>/ai-review/ — the stored AI review (owner only)
+    POST /api/v1/files/<uuid>/ai-review/ — run an AI review now  (owner only)
+
+    Owner-scoped like every other data endpoint: another user's file UUID
+    yields 404, identical to a file that does not exist.
+    """
+
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "ai"   # CPU inference is expensive — 10/min per user
+
+    def get(self, request, pk):
+        code_file = _get_owned_code_file(request, pk)
+        if not code_file:
+            return Response(
+                {"detail": "File not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        review = AIReview.objects.filter(code_file=code_file).first()
+        if not review:
+            return Response(
+                {"detail": "No AI review has been run for this file."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        return Response(AIReviewSerializer(review).data)
+
+    def post(self, request, pk):
+        code_file = _get_owned_code_file(request, pk)
+        if not code_file:
+            return Response(
+                {"detail": "File not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        # The review needs the plaintext source — same owner-only path the
+        # /source/ endpoint uses.
+        try:
+            source_code = code_file.get_decrypted_source()
+        except Exception as err:
+            logger.error(
+                "AI review could not decrypt '%s': %s",
+                code_file.filename, err,
+            )
+            return Response(
+                {"detail": "Could not decrypt the stored source."},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
+        from ai import run_ai_review
+        from ai.exceptions import AiError
+
+        try:
+            result = run_ai_review(
+                language=code_file.language,
+                source=source_code,
+                filename=code_file.filename,
+            )
+        except AiError as err:
+            http_status, public_detail = _AI_ERROR_STATUS.get(
+                type(err).__name__, (503, "AI review failed."),
+            )
+            logger.warning(
+                "AI review failed for '%s' (%s): %s",
+                code_file.filename, type(err).__name__, err,
+            )
+            review = _record_ai_failure(code_file, err)
+            payload = AIReviewSerializer(review).data
+            return Response(
+                {
+                    "status": "failed",
+                    "detail": public_detail,
+                    "error_type": type(err).__name__,
+                    "review": payload,
+                },
+                status=http_status,
+            )
+
+        # Persist the structured suggestions (never as Vulnerability rows).
+        review, _ = AIReview.objects.update_or_create(
+            code_file=code_file,
+            defaults={
+                "status": AIReview.Status.COMPLETE,
+                "provider": result.provider,
+                "model": result.model,
+                "findings": result.findings,
+                "error_message": "",
+                "duration_ms": result.duration_ms,
+                "source_truncated": result.source_truncated,
+                "total_items": result.raw_items,
+                "rejected_items": result.rejected_items,
+            },
+        )
+        merge = _corroborate(code_file, result.findings)
+
+        payload = AIReviewSerializer(review).data
+        payload["merge"] = merge.as_dict()
+        return Response(payload, status=status.HTTP_200_OK)
 
 
 # ---------------------------------------------------------------------------

@@ -142,6 +142,46 @@ Returns decrypted source code. **DEBUG mode only.**
 
 ---
 
+## AI Review (owner-only, throttled 10/min)
+
+Opt-in local-model review. Static analysis never depends on it.
+
+### GET /files/{uuid}/ai-review/
+The stored review for this file.
+```json
+// 200 — after a successful review
+{ "status": "complete", "provider": "ollama", "model": "qwen3:8b",
+  "findings": [ { "title": "...", "severity": "high", "line_start": 4,
+                  "confidence": 0.85, "engine_source": "ai", ... } ],
+  "duration_ms": 58000, "source_truncated": false, "error_message": "" }
+```
+```json
+// 404 — no AI review has been run for this file
+{ "detail": "No AI review has been run for this file." }
+```
+
+### POST /files/{uuid}/ai-review/
+Runs a review now. On success returns the stored review plus `merge`
+labels correlating it with the static findings:
+```json
+{ "status": "complete", "finding_count": 3,
+  "merge": { "counts": { "static": 4, "ai": 2, "corroborated": 1 },
+             "pairs": [ { "static_id": "uuid", "ai_index": 1 } ] } }
+```
+Failures are reported as failures — never as empty success:
+
+| Status | `error_type` | Meaning |
+|---|---|---|
+| 400 | `AiDisabled` | `AI_ENABLED=false` on the server |
+| 502 | `AiProtocolError` / `AiResponseInvalid` | Model reply was not usable JSON / no valid items |
+| 503 | `AiUnavailable` / `AiConfigError` | Provider unreachable or misconfigured |
+| 504 | `AiTimeout` | Provider exceeded `AI_TIMEOUT_SECONDS` |
+
+Every failure body carries `"status": "failed"` and a `review` object whose
+`error_message` records the reason.
+
+---
+
 ## Vulnerabilities
 
 ### GET /vulnerabilities/{uuid}/

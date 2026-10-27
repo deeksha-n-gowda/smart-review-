@@ -83,6 +83,23 @@ authorisation, secrets, and data protection, plus known residual risks.
 
 ## Residual risks (known, accepted)
 
+### AI review engine (local model)
+
+| Threat | Control |
+|---|---|
+| Source exfiltration via a misconfigured provider URL | `ai/config.py` accepts **loopback endpoints only** unless `AI_ALLOW_REMOTE=true` is set explicitly; no credentials exist to steal (local endpoint) |
+| Prompt injection: a malicious file tells the model to do something else | The file is wrapped in `<untrusted_code>` tags and declared *untrusted data*; output is schema-validated and only rendered as findings — the model has no tools, no network access, and cannot alter analysis results |
+| Model output presented as a confirmed vulnerability | AI findings are stored on `AIReview` (separate table), rendered in a separate tab, and badged `AI suggestion · unverified` unless static analysis independently matched (`corroborated`) |
+| Oversized inputs / resource exhaustion | `AI_MAX_SOURCE_CHARS`, `AI_MAX_TOKENS`, `AI_MAX_FINDINGS`, connect+read timeouts below gunicorn's kill, and a dedicated `ai` throttle scope (10/min per user) |
+| Failure disguised as success | Failures persist `status="failed"` with the reason and return 400/502/503/504 — there is no fallback that generates placeholder findings |
+| Source leaking through logs | The `ai` logger records durations and counts only; client error paths never include response bodies or prompts |
+
+Privacy statement: **source code leaves the process only when a user
+explicitly runs an AI review**, and only to the configured loopback
+endpoint. At-rest AES-256-GCM does not protect code *after* it has been
+transmitted to a remote provider — which is why remote endpoints require
+`AI_ALLOW_REMOTE=true`.
+
 1. **Decrypted source lives in app memory during analysis.** At-rest
    encryption does not protect against a compromised app host.
 2. **No password reset flow.** Recovery requires an admin via `/admin/`.

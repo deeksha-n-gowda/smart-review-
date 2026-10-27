@@ -11,7 +11,7 @@ Serializers handle:
 
 from rest_framework import serializers
 from core.models import (
-    Project, CodeFile, Vulnerability, Explanation,
+    Project, CodeFile, Vulnerability, Explanation, AIReview,
     Language, ReviewStatus, Severity,
 )
 
@@ -50,7 +50,7 @@ class VulnerabilityListSerializer(serializers.ModelSerializer):
             "line_start", "line_end", "line_range",
             "rule_id", "confidence_score",
             "cwe_id", "owasp_category",
-            "code_snippet",
+            "code_snippet", "engine_source",
         ]
 
     def get_line_range(self, obj):
@@ -72,7 +72,7 @@ class VulnerabilityDetailSerializer(serializers.ModelSerializer):
             "description", "recommendation",
             "code_snippet", "fixed_snippet",
             "rule_id", "confidence_score",
-            "cwe_id", "owasp_category",
+            "cwe_id", "owasp_category", "engine_source",
             "has_explanation", "created_at",
         ]
 
@@ -83,6 +83,36 @@ class VulnerabilityDetailSerializer(serializers.ModelSerializer):
 
     def get_has_explanation(self, obj):
         return hasattr(obj, "explanation")
+
+
+# ---------------------------------------------------------------------------
+# AI Review Serializer
+# ---------------------------------------------------------------------------
+
+class AIReviewSerializer(serializers.ModelSerializer):
+    """
+    Stored AI review for a file.
+
+    ``findings`` are model *suggestions* (engine_source='ai' or
+    'corroborated') — never presented as confirmed vulnerabilities.
+    """
+
+    finding_count = serializers.SerializerMethodField()
+    file_language = serializers.CharField(source="code_file.language", read_only=True)
+    filename = serializers.CharField(source="code_file.filename", read_only=True)
+
+    class Meta:
+        model = AIReview
+        fields = [
+            "id", "status", "provider", "model", "filename", "file_language",
+            "findings", "finding_count", "error_message", "duration_ms",
+            "source_truncated", "total_items", "rejected_items",
+            "created_at", "updated_at",
+        ]
+        read_only_fields = fields
+
+    def get_finding_count(self, obj):
+        return len(obj.findings or [])
 
 
 # ---------------------------------------------------------------------------

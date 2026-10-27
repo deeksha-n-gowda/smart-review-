@@ -231,6 +231,44 @@ MAX_BULK_TOTAL_BYTES = int(os.environ.get("MAX_BULK_TOTAL_BYTES", 20 * 1024 * 10
 
 
 # ---------------------------------------------------------------------------
+# AI review (local Ollama inference)
+# ---------------------------------------------------------------------------
+# A separate, opt-in engine next to the rule-based analyzers in ml/.
+# Nothing here is a secret: the default provider runs on loopback and
+# needs no credentials. AI review runs only when a user explicitly asks
+# for it — static analysis never depends on it.
+AI_ENABLED = os.environ.get("AI_ENABLED", "True").lower() in ("true", "1", "yes")
+AI_PROVIDER = os.environ.get("AI_PROVIDER", "ollama").strip() or "ollama"
+AI_BASE_URL = (
+    os.environ.get("AI_BASE_URL", "http://127.0.0.1:11434").strip().rstrip("/")
+)
+AI_MODEL = os.environ.get("AI_MODEL", "qwen3:8b").strip()
+# Privacy guard: source code is only ever sent to a loopback endpoint
+# unless this is explicitly enabled (see ai/config.py).
+AI_ALLOW_REMOTE = os.environ.get("AI_ALLOW_REMOTE", "False").lower() in (
+    "true", "1", "yes"
+)
+AI_CONNECT_TIMEOUT_SECONDS = float(
+    os.environ.get("AI_CONNECT_TIMEOUT_SECONDS", "5")
+)
+# Budget: CPU inference measured ~7.7 tok/s for qwen3:8b here, and
+# gunicorn kills workers at 120s — so the worst case (prompt eval +
+# decode) must fit inside 110s or the request would die mid-review.
+AI_TIMEOUT_SECONDS = float(os.environ.get("AI_TIMEOUT_SECONDS", "110"))
+# Source larger than this is truncated (and flagged) before being sent.
+# 8000 chars ≈ 2k tokens of prompt — keeps prompt evaluation bounded too.
+AI_MAX_SOURCE_CHARS = int(os.environ.get("AI_MAX_SOURCE_CHARS", "8000"))
+# 600 tokens ≈ 78s worst case at the measured decode speed — enough for
+# ~10 findings, and it leaves headroom before the worker timeout.
+AI_MAX_TOKENS = int(os.environ.get("AI_MAX_TOKENS", "600"))
+AI_MAX_FINDINGS = int(os.environ.get("AI_MAX_FINDINGS", "25"))
+# qwen3-class models spend tokens on an internal thinking pass by default;
+# disabling it measured ~2x lower wall-clock latency for this task.
+AI_THINK = os.environ.get("AI_THINK", "False").lower() in ("true", "1", "yes")
+AI_TEMPERATURE = float(os.environ.get("AI_TEMPERATURE", "0.1"))
+
+
+# ---------------------------------------------------------------------------
 # AES Encryption key (AES-256-GCM at rest)
 # ---------------------------------------------------------------------------
 # REQUIRED, validated strictly: must be base64 that decodes to exactly 32
@@ -267,6 +305,10 @@ REST_FRAMEWORK = {
         "user": "100/minute",
         # Login/registration brute-force protection (ScopedRateThrottle).
         "auth": "10/minute",
+        # AI reviews are expensive (CPU inference takes seconds-to-minutes
+        # per file) — a dedicated scope keeps them off the shared user
+        # budget without weakening the other limits.
+        "ai": "10/minute",
     },
 }
 
@@ -330,6 +372,12 @@ LOGGING = {
             "propagate": True,
         },
         "ml": {
+            "handlers": ["console"],
+            "level": "INFO",
+            "propagate": True,
+        },
+        # AI engine: durations and counts only — never source code.
+        "ai": {
             "handlers": ["console"],
             "level": "INFO",
             "propagate": True,

@@ -72,6 +72,9 @@ def pytest_configure(config):
             "anon": "10000/minute",
             "user": "10000/minute",
             "auth": "10000/minute",
+            # The AI endpoint's scope (10/min in production) must not trip
+            # while a test class exercises it repeatedly.
+            "ai": "10000/minute",
         },
     }
 

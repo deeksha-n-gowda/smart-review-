@@ -81,6 +81,11 @@ class ReviewPage {
 
     // Cache for explanation data (vulnId → explanation object)
     this._explanationCache = new Map();
+
+    // AI review state (per file): null = never run, object = last attempt
+    this.aiReview        = null;
+    this.aiReviewFetched = false;
+    this.aiRunning       = false;
   }
 
   // ── Initialization ─────────────────────────────────────────────────────
@@ -222,6 +227,7 @@ class ReviewPage {
         <div class="panel-tab" data-tab="shap">SHAP</div>
         <div class="panel-tab" data-tab="lime">LIME</div>
         <div class="panel-tab" data-tab="fix">Fix</div>
+        <div class="panel-tab" data-tab="ai" title="AI review by the local model">AI</div>
       </div>
       <div class="panel-body" id="panel-body">
         <div class="empty-state">
@@ -383,6 +389,11 @@ class ReviewPage {
       // Render vulnerability list
       this._renderVulnList();
 
+      // A new file means a new AI review context — clear the cached one.
+      this.aiReview  = null;
+      this.aiReviewFetched = false;
+      this.aiRunning = false;
+
       Toast.success(`Loaded ${fileData.filename} — ${fileData.vulnerabilities?.length || 0} issues found.`);
 
     } catch (err) {
@@ -449,6 +460,9 @@ class ReviewPage {
         <div class="vuln-list-item__line">
           <span class="text-muted">Line ${vuln.line_start}${vuln.line_end && vuln.line_end !== vuln.line_start ? `–${vuln.line_end}` : ""}</span>
           ${vuln.rule_id ? `<span class="text-muted"> · ${this._esc(vuln.rule_id)}</span>` : ""}
+          ${vuln.engine_source === "corroborated"
+            ? `<span class="engine-badge engine-badge--corroborated" title="Static analysis and the AI review independently reported this">✓ AI</span>`
+            : ""}
         </div>
       `;
       item.addEventListener("click", async () => {
@@ -514,6 +528,12 @@ class ReviewPage {
   // ── Panel Rendering ────────────────────────────────────────────────────
 
   _renderPanelTab(tabName) {
+    // The AI tab is per-file, not per-finding — it must work even when
+    // nothing is selected (including files with zero static findings).
+    if (tabName === "ai") {
+      this._renderAITab();
+      return;
+    }
     if (!this.activeVuln) return;
     switch (tabName) {
       case "detail": this._renderDetailTab(this.activeVuln); break;
@@ -525,6 +545,230 @@ class ReviewPage {
 
   _getPanelBody() {
     return document.getElementById("panel-body");
+  }
+
+  // ── AI review tab (local model — separate from static analysis) ───────
+
+  /** Refresh file metadata after an AI review so engine badges update. */
+  async _refreshFileData() {
+    try {
+      const fresh = await api.getFile(this.fileId);
+      this.fileData = fresh;
+      this._renderVulnList();
+      if (this.activeVuln) {
+        const updated = (fresh.vulnerabilities || [])
+          .find(v => v.id === this.activeVuln.id);
+        if (updated) this.activeVuln = { ...this.activeVuln, ...updated };
+      }
+    } catch (err) {
+      console.warn("Could not refresh file data after AI review:", err);
+    }
+  }
+
+  /**
+   * Run an AI review for the current file.
+   *
+   * The server either returns real model findings or an honest failure
+   * ("status":"failed" + reason). There is no path that invents results.
+   */
+  async _runAiReview() {
+    if (this.aiRunning || !this.fileId) return;
+    this.aiRunning = true;
+    this._renderAITab();
+
+    try {
+      const result = await api.runAiReview(this.fileId);
+      this.aiReview  = result;
+      this.aiReviewFetched = true;
+      this.aiRunning = false;
+
+      const corroborated = result.merge?.counts?.corroborated || 0;
+      Toast.success(
+        `AI review complete — ${result.finding_count ?? (result.findings || []).length} suggestion(s)` +
+        (corroborated ? `, ${corroborated} corroborated by static analysis.` : "."),
+      );
+      // Static findings may now carry the "✓ AI" badge.
+      await this._refreshFileData();
+    } catch (err) {
+      // 400/502/503/504 from the server — render the failure, not guesses.
+      this.aiRunning = false;
+      this.aiReview = {
+        status: "failed",
+        error_message: (err.message || "AI review failed.").replace(/^\[\d+\]\s*/, ""),
+        findings: [],
+      };
+      this.aiReviewFetched = true;
+      Toast.error(`AI review failed — ${this.aiReview.error_message}`);
+    }
+
+    this._renderAITab();
+  }
+
+  async _renderAITab() {
+    const body = this._getPanelBody();
+    if (!body) return;
+
+    if (this.aiRunning) {
+      body.innerHTML = `
+        <div class="xai-section">
+          <div class="ai-header">
+            <span class="panel-section__label" style="flex:0">AI Review</span>
+            <span class="xai-method-badge" style="border-color:var(--amber-bright); color:var(--amber-bright);">local model</span>
+          </div>
+          <div class="empty-state" style="padding: 2.5rem 0;">
+            <div class="spinner"></div>
+            <div class="empty-state__title text-sm" style="margin-top:0.5rem;">Reviewing with the local model…</div>
+            <div class="empty-state__desc font-serif" style="font-size:12px;">
+              CPU inference usually takes 20–90 seconds per file. Static analysis results stay visible meanwhile.
+            </div>
+          </div>
+        </div>`;
+      return;
+    }
+
+    // Load the stored review once per file.
+    if (!this.aiReviewFetched) {
+      body.innerHTML = `
+        <div class="empty-state" style="padding: 2rem 0;">
+          <div class="spinner spinner--sm"></div>
+        </div>`;
+      try {
+        this.aiReview = await api.getAiReview(this.fileId);
+      } catch (err) {
+        // 404 = never run; anything else = surface it as a failure.
+        this.aiReview = err.status === 404 ? null : {
+          status: "failed",
+          error_message: (err.message || "Could not load the AI review.").replace(/^\[\d+\]\s*/, ""),
+          findings: [],
+        };
+      }
+      this.aiReviewFetched = true;
+      if (!this._getPanelBody()) return;   // tab switched away
+    }
+
+    const review = this.aiReview;
+
+    if (!review) {
+      // ── Idle: never run ──
+      body.innerHTML = `
+        <div class="xai-section animate-fade-in">
+          <div class="ai-header">
+            <span class="panel-section__label" style="flex:0">AI Review</span>
+            <span class="xai-method-badge" style="border-color:var(--amber-bright); color:var(--amber-bright);">local model</span>
+          </div>
+          <div class="panel-section">
+            <p class="vuln-description font-serif" style="font-size:12.5px;">
+              Run a second opinion from the local AI model over this file.
+              Findings are <strong>suggestions</strong>, shown separately from the
+              deterministic rules; where both agree the static finding is marked
+              <em>✓ AI</em>. Nothing is sent to the internet — inference runs on
+              this machine.
+            </p>
+          </div>
+          <div class="panel-section">
+            <button class="btn btn-primary w-full" id="ai-run-btn">Run AI review</button>
+          </div>
+        </div>`;
+      body.querySelector("#ai-run-btn")?.addEventListener("click", () => this._runAiReview());
+      return;
+    }
+
+    if (review.status === "failed") {
+      // ── Failure: honest error, no fabricated findings ──
+      body.innerHTML = `
+        <div class="xai-section animate-fade-in">
+          <div class="ai-header">
+            <span class="panel-section__label" style="flex:0">AI Review</span>
+            <span class="xai-method-badge" style="border-color:var(--sev-critical); color:var(--sev-critical);">failed</span>
+          </div>
+          <div class="ai-error" role="alert">
+            <div class="ai-error__title">AI review could not run</div>
+            <div class="ai-error__msg">${this._esc(review.error_message || "Unknown error.")}</div>
+            <div class="ai-error__note font-serif">
+              The deterministic analysis above is unaffected — its findings are
+              shown regardless of the AI engine's availability.
+            </div>
+          </div>
+          <div class="panel-section">
+            <button class="btn btn-secondary w-full" id="ai-run-btn">Try again</button>
+          </div>
+        </div>`;
+      body.querySelector("#ai-run-btn")?.addEventListener("click", () => this._runAiReview());
+      return;
+    }
+
+    // ── Success: render the model's suggestions ──
+    const findings   = review.findings || [];
+    const merge      = review.merge || null;
+    const aiLabels   = merge?.ai_labels || {};
+    const counts     = merge?.counts || null;
+    const order      = { critical: 0, high: 1, medium: 2, low: 3, info: 4 };
+    const sorted     = findings
+      .map((f, i) => ({ f, i }))
+      .sort((a, b) => (order[a.f.severity] ?? 5) - (order[b.f.severity] ?? 5));
+
+    const findingHtml = sorted.map(({ f, i }) => {
+      const label = aiLabels[String(i)] || aiLabels[i] || "ai";
+      const corroborated = label === "corroborated";
+      const conf = Math.round((f.confidence ?? 0) * 100);
+      return `
+        <div class="ai-finding animate-fade-up">
+          <div class="ai-finding__top">
+            <span class="vuln-dot vuln-dot-${f.severity}"></span>
+            <span class="ai-finding__title">${this._esc(f.title)}</span>
+            <span class="badge badge-${f.severity}" style="font-size:9px;">${f.severity}</span>
+          </div>
+          <div class="ai-finding__badges">
+            <span class="engine-badge ${corroborated ? "engine-badge--corroborated" : "engine-badge--ai"}">
+              ${corroborated ? "✓ Corroborated by static analysis" : "AI suggestion · unverified"}
+            </span>
+            ${f.line_start ? `<span class="text-muted" style="font-size:10px;">Line ${f.line_start}</span>` : ""}
+            <span class="text-muted" style="font-size:10px;">confidence ${conf}%</span>
+          </div>
+          <p class="ai-finding__desc font-serif">${this._esc(f.description || "")}</p>
+          ${f.evidence ? `<pre class="ai-finding__evidence"><code>${this._esc(f.evidence)}</code></pre>` : ""}
+          ${f.suggested_correction ? `
+            <div class="recommendation-block">
+              <div class="recommendation-block__label">✓ Suggested fix</div>
+              <div class="recommendation-block__text">${this._esc(f.suggested_correction)}</div>
+            </div>` : ""}
+          ${f.uncertainty ? `
+            <div class="ai-finding__uncertainty">⚠ ${this._esc(f.uncertainty)}</div>` : ""}
+        </div>`;
+    }).join("");
+
+    body.innerHTML = `
+      <div class="xai-section animate-fade-in">
+        <div class="ai-header">
+          <span class="panel-section__label" style="flex:0">AI Review</span>
+          <span class="xai-method-badge" style="border-color:var(--amber-bright); color:var(--amber-bright);">${this._esc(review.model || "local model")}</span>
+        </div>
+
+        <div class="ai-summary">
+          <span>${findings.length} suggestion(s)</span>
+          ${counts ? `<span>${counts.corroborated} corroborated</span>` : ""}
+          <span>${Math.round((review.duration_ms || 0) / 1000)}s</span>
+          ${review.source_truncated
+            ? `<span class="ai-summary__warn" title="The file exceeded the configured limit, so the model only saw the first part of it">partial file reviewed</span>`
+            : ""}
+        </div>
+
+        ${findings.length === 0 ? `
+          <div class="empty-state" style="padding: 2rem 0;">
+            <div class="empty-state__icon">✓</div>
+            <div class="empty-state__title text-sm">No suggestions from the model</div>
+            <div class="empty-state__desc font-serif" style="font-size:12px;">
+              The model reviewed this file and reported nothing notable. This is
+              not a guarantee the file is clean — the rules above still apply.
+            </div>
+          </div>` : findingHtml}
+
+        <div class="panel-section" style="margin-top: var(--space-3);">
+          <button class="btn btn-ghost btn-sm w-full" id="ai-run-btn">Re-run AI review</button>
+        </div>
+      </div>`;
+
+    body.querySelector("#ai-run-btn")?.addEventListener("click", () => this._runAiReview());
   }
 
   _renderDetailTab(vuln) {

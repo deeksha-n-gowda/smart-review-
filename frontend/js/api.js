@@ -335,6 +335,33 @@ export const api = {
     return get(`/files/${fileId}/source/`);
   },
 
+  // ── AI review (local model — opt-in, separate from static analysis) ──
+
+  /**
+   * POST /files/<id>/ai-review/ — Run an AI review of this file now.
+   *
+   * CPU inference takes tens of seconds, so the client timeout is raised
+   * well above the default 30s (the server gives up at ~110s).
+   * On failure the server reports status='failed' with a reason — it
+   * never returns invented findings.
+   *
+   * @param {string} fileId UUID
+   * @returns {Promise<object>} AIReview payload + merge labels
+   * @throws {ApiError} 400 disabled, 502/503/504 provider problems
+   */
+  runAiReview(fileId) {
+    return post(`/files/${fileId}/ai-review/`, {}, { timeoutMs: 130_000 });
+  },
+
+  /**
+   * GET /files/<id>/ai-review/ — The stored AI review, if one exists.
+   * @param {string} fileId UUID
+   * @returns {Promise<object>} AIReview payload (404 when never run)
+   */
+  getAiReview(fileId) {
+    return get(`/files/${fileId}/ai-review/`);
+  },
+
 
   // ── Vulnerabilities ──────────────────────────────────────────────────────
 
@@ -599,6 +626,17 @@ class UserSession:
   api.getFileSource = async () => ({ filename: "auth.py", language: "python", source: MOCK_SOURCE });
   api.getVulnerability = async (id) => MOCK_FILE.vulnerabilities.find(v => v.id === id) || MOCK_FILE.vulnerabilities[0];
   api.getExplanation   = async () => MOCK_EXPLANATION;
+  // AI review is a real local model — demo mode has none, so it fails
+  // loudly instead of returning fabricated "AI findings".
+  api.getAiReview = async () => {
+    throw new ApiError("[404] No AI review — the backend is not connected.", 404);
+  };
+  api.runAiReview = async () => {
+    throw new ApiError(
+      "[503] AI review is unavailable in demo mode — no model is connected.",
+      503,
+    );
+  };
   api.uploadFile    = async (_, file) => {
     await new Promise(r => setTimeout(r, 1200)); // simulate upload delay
     return { ...MOCK_FILE, filename: file.name, id: crypto.randomUUID() };

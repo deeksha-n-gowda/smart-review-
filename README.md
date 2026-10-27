@@ -1,18 +1,21 @@
-# Smart Review — Rule-Based Code Review Assistant
+# Smart Review — AI-Powered Code Review Assistant
 
 **Live demo:** **[https://smart-review-django.onrender.com](https://smart-review-django.onrender.com)** · Admin: [`/admin/`](https://smart-review-django.onrender.com/admin/) (see [Deployment](#deployment-render) for credentials)
 
 A full-stack automated code review system. It performs **rule-based static
-analysis** across four languages, explains every finding with deterministic
-SHAP/LIME-style attributions, encrypts all uploaded source code with
-AES-256-GCM, and requires a logged-in account so your code stays private to
-you. Fully containerised with Docker.
+analysis** across four languages, optionally adds a **second opinion from a
+local LLM** (Ollama, runs on your own machine), explains every finding with
+deterministic SHAP/LIME-style attributions, encrypts all uploaded source code
+with AES-256-GCM, and requires a logged-in account so your code stays private
+to you. Fully containerised with Docker.
 
-> **Honesty note:** despite the project's original name, the analyser is a
+> **Honesty note:** the analyser that produces every confirmed finding is a
 > deterministic rule engine (regex + Python AST) — there is no trained model
-> anywhere in the pipeline. Explanations are computed from the same rule
-> weights, in the SHAP/LIME *format*, not from a model-interpretability
-> library. See [Limitations](#limitations).
+> in that pipeline, and explanations are computed from the same rule weights,
+> in the SHAP/LIME *format*, not from an interpretability library. The AI
+> review is a **separate, opt-in engine** whose output is always labelled as
+> a *suggestion* unless the rules independently agree with it. See
+> [AI Review](#ai-review-optional-local-model) and [Limitations](#limitations).
 
 ---
 
@@ -21,6 +24,9 @@ you. Fully containerised with Docker.
 - Accepts code file uploads via REST API or the web UI (**account required**)
 - Runs per-language rule sets to detect vulnerabilities (SQL injection, XSS,
   hardcoded secrets, weak crypto, dangerous API usage, and more)
+- Optionally runs an **AI review** with a local model (Ollama + `qwen3:8b`):
+  a second opinion shown separately, with "✓ corroborated" only when the
+  rules independently found the same issue
 - Generates SHAP/LIME-*style* explanations for every finding — not just
   "what" but "why" (deterministic, derived from rule weights)
 - Encrypts source code at rest with AES-256-GCM (fresh random nonce per file)
@@ -38,6 +44,7 @@ you. Fully containerised with Docker.
 |---|---|
 | Backend | Python 3.11+, Django 4.2, Django REST Framework |
 | Analysis | Rule-based static analysis (regex + Python AST) — no ML model |
+| AI review (optional) | Local Ollama + `qwen3:8b` — opt-in, loopback-only by default |
 | Explanations | Deterministic SHAP/LIME-style attributions from rule weights |
 | Auth | Django sessions + CSRF (HttpOnly cookies; no tokens in JS storage) |
 | Encryption | PyCryptodome — AES-256-GCM |
@@ -192,19 +199,73 @@ source blobs become undecryptable; re-encrypt or re-upload.
 
 ```bash
 cd backend
-pytest                     # full suite (301 tests)
+pytest                     # full suite (370 tests, all mocked where possible)
 pytest tests/test_authorization.py -v   # cross-user access control
 pytest tests/test_security.py -v        # encryption + secret handling
 pytest tests/test_reliability.py -v     # bulk caps, failure reporting
 pytest tests/test_auth.py -v            # register/login/logout flows
+pytest tests/test_ai_service.py -v      # AI config guard, errors, output validation
+pytest tests/test_ai_endpoint.py -v     # AI endpoint auth/isolation/failure honesty
+pytest -m genuine_inference -v          # ONE real run against your local model
 ```
 
 The suite covers: analyzer rules, explainer output, enrichment mapping,
 AES-GCM encryption, secret validation, session auth endpoints, **cross-user
 access control** (regression for the authorisation fix), bulk-upload guard
-rails, and failure-path honesty. CI runs the same suite plus
-`manage.py check` and a migrations-drift check on every push
-(`.github/workflows/ci.yml`).
+rails, failure-path honesty, and the AI engine (schema validation, provider
+failures, prompt-injection framing, static/AI correlation). AI unit tests
+are **mocked** and labelled as such; `-m genuine_inference` performs one
+real inference and is **skipped** (not faked) when Ollama is not running.
+CI runs the suite plus `manage.py check` and a migrations-drift check on
+every push (`.github/workflows/ci.yml`).
+
+---
+
+## AI Review (optional, local model)
+
+A **separate, opt-in engine** that asks a local LLM for a second opinion on
+one file. The rule-based analyser is untouched by it: uploads, analysis and
+results all keep working when the AI engine is switched off or unreachable.
+
+**How it works**
+
+- Review page → **AI** tab → **Run AI review** (owner-only, throttled 10/min).
+- The backend sends the file to Ollama (`backend/ai/` package), validates the
+  model's JSON reply into structured findings, and stores them on the
+  `AIReview` model — **never** as `Vulnerability` rows.
+- Every finding carries an engine label: `ai` ("AI suggestion · unverified")
+  or `corroborated` when a static finding at the same place says the same
+  thing. Only corroborated AI input ever touches a static finding's badge.
+- Failures are honest: **400** disabled · **502** unusable model output ·
+  **503** provider down · **504** timeout — each with `status: "failed"` and
+  **no invented findings**. Static results stay visible throughout.
+
+**Setup (one time, ₹0)**
+
+```bash
+# Install Ollama (Windows/macOS/Linux installer), then:
+ollama pull qwen3:8b      # ~5.2 GB, Apache-2.0 licensed
+ollama serve              # normally already running as a service
+```
+
+No API keys, no account, no quota — inference runs on this machine. Verified
+on Windows with an Intel i9-13900H (CPU only, no GPU): **~7.7 tokens/s**
+decode, roughly **20–90 s per file**, ~6–8 GB RAM while inferring. Timings
+from `tests/test_ai_real_inference.py` on your hardware will vary.
+
+**Privacy**
+
+- The default endpoint is **loopback**; `ai/config.py` refuses to transmit
+  source to any other host unless you explicitly set `AI_ALLOW_REMOTE=true`.
+- Source code leaves the process only when you press **Run AI review** —
+  never during upload or static analysis.
+- The file is wrapped as *untrusted data* in the prompt, so text inside a
+  file that looks like an instruction is ignored (prompt-injection guard).
+- Model replies are validated before storage; oversized files are truncated
+  **and flagged** (`source_truncated`) rather than silently half-reviewed.
+
+**Disable it:** set `AI_ENABLED=False` — the tab reports "disabled" and
+everything else keeps working.
 
 ---
 
@@ -232,6 +293,8 @@ Base URL: `https://smart-review-django.onrender.com/api/v1` (locally:
 | GET | `/files/{id}/` | owner | File detail with vulnerabilities |
 | POST | `/files/{id}/analyze/` | owner | Re-run analysis (500 on failure) |
 | GET | `/files/{id}/source/` | owner | **Decrypted source** |
+| GET | `/files/{id}/ai-review/` | owner | Stored AI review (404 if never run) |
+| POST | `/files/{id}/ai-review/` | owner | Run AI review now (throttled: 10/min) |
 | GET | `/vulnerabilities/{id}/` | owner | Vulnerability detail |
 | GET | `/vulnerabilities/{id}/explanation/` | owner | SHAP/LIME-style explanation |
 
@@ -335,6 +398,12 @@ Django-Q/Celery if file sizes or rule counts grow.
 | `JAVA_SERVICE_HOST/PORT` | No | Java enrichment service (default localhost:9090) |
 | `CSHARP_SERVICE_HOST/PORT` | No | C# enrichment daemon (default localhost:9091) |
 | `MICROSERVICES_ENABLED` | No | `False` = local-only analysis (default on) |
+| `AI_ENABLED` | No | `False` disables the AI review engine entirely (default `True`) |
+| `AI_BASE_URL` | No | Ollama endpoint (default `http://127.0.0.1:11434`) |
+| `AI_MODEL` | No | Model name (default `qwen3:8b`) |
+| `AI_ALLOW_REMOTE` | No | `True` permits sending source to a non-loopback endpoint |
+| `AI_TIMEOUT_SECONDS` | No | Per-review timeout (default 110) |
+| `AI_MAX_SOURCE_CHARS` | No | Source cap before truncation (default 8000) |
 | `SEED_DEV_DATA` | No | `true` auto-seeds on container start |
 | `DJANGO_SUPERUSER_*` | No | Admin account created by the entrypoint |
 
@@ -346,26 +415,39 @@ See [`.env.example`](.env.example) for the annotated template.
 
 Being explicit about what this system does **not** do:
 
-1. **No trained ML model.** Detection is deterministic rules (regex +
-   Python AST). It catches known-bad patterns well; it cannot reason about
-   business logic, data flow across files, or novel vulnerability classes.
-2. **Explanations are illustrative.** The SHAP/LIME payloads use those
+1. **The analyser is not a trained model.** Confirmed findings come from
+   deterministic rules (regex + Python AST). They catch known-bad patterns
+   well but cannot reason about business logic, data flow across files, or
+   novel vulnerability classes. The optional AI review is a *separate*
+   engine (see below), not a replacement for this.
+2. **AI review is a suggestion engine, not a verifier.** Model output is
+   stored as suggestions, shown apart from rule findings, and labelled
+   `corroborated` only when the rules independently agree. Models
+   hallucinate, miss real bugs, and disagree with themselves between runs —
+   never treat an AI-only item as a confirmed vulnerability.
+3. **AI review needs a local model.** On a machine without Ollama (or on
+   Render's free tier, whose 512 MB cannot host an 8B model) the AI tab
+   reports *unavailable* — by design, with no substitute data.
+4. **AI review is CPU-bound and single-file.** Measured ~7.7 tok/s and
+   20–90 s per file on an i9-13900H; files over `AI_MAX_SOURCE_CHARS`
+   (8 000) are truncated and flagged as partially reviewed.
+5. **Explanations are illustrative.** The SHAP/LIME payloads use those
    schemas and are computed from rule weights — they are not outputs of the
    SHAP or LIME libraries applied to a model.
-3. **Single-file scope.** Findings are per file; cross-file taint tracking
+6. **Single-file scope.** Findings are per file; cross-file taint tracking
    (e.g. source-to-sink over multiple modules) is not performed.
-4. **False positives/negatives exist.** Regex heuristics misfire on unusual
+7. **False positives/negatives exist.** Regex heuristics misfire on unusual
    formatting and miss obfuscated patterns; treat findings as review aids,
    not proof of vulnerability or of safety.
-5. **Synchronous analysis.** Requests block while analysis runs (bounded by
+8. **Synchronous analysis.** Requests block while analysis runs (bounded by
    upload caps). Very large repositories should be split across requests.
-6. **No password reset / email verification.** Accounts are username +
+9. **No password reset / email verification.** Accounts are username +
    password only; password recovery requires an admin via `/admin/`.
-7. **Java/C# enrichment is optional.** When the microservices are down or
-   slow (> 3 s), analysis degrades gracefully to local rules only; findings
-   from enrichment are visibly marked with service rule IDs.
-8. **Encryption is at rest only.** Source is decrypted in application memory
-   during analysis; TLS terminates at the platform proxy in production.
+10. **Java/C# enrichment is optional.** When the microservices are down or
+    slow (> 3 s), analysis degrades gracefully to local rules only; findings
+    from enrichment are visibly marked with service rule IDs.
+11. **Encryption is at rest only.** Source is decrypted in application memory
+    during analysis; TLS terminates at the platform proxy in production.
 
 ---
 
