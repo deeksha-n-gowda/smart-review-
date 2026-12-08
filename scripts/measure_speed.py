@@ -73,6 +73,15 @@ def assets_of(html, base):
 def measure(base):
     base = base.rstrip("/")
     problems = []
+    # Warm the instance first. On free-tier hosts (Render spins down after
+    # idle) the very first request pays a cold-start penalty of 1-3s that has
+    # nothing to do with the page itself; measuring it would misattribute
+    # infrastructure wake-up cost to the HTML.
+    for page in PAGES:
+        try:
+            fetch(base + page)
+        except Exception:
+            pass  # the real measurement below will report the failure
     print(f"{'page':<16} {'html':>9} {'gz':>8} {'assets':>9} {'total':>9} {'time':>7}")
     for page in PAGES:
         url = base + page

@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<!--
+  profile.html — Account Profile Page
+  ====================================
+  Shows the signed-in user's real account data (username, email, names,
+  account creation date) and lets them edit the fields Django's user model
+  actually stores. There is no separate profile table: everything shown here
+  comes from django.contrib.auth.models.User via GET/PATCH /api/v1/auth/profile/.
+
+  Security: the page never receives password hashes, tokens or role flags,
+  the endpoint only ever writes to request.user, and every unsafe request is
+  CSRF-protected by DRF's session authentication.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+
+  <title>Profile — Smart Review</title>
+  <meta name="description" content="View and update your Smart Review account details: username, email, name and account creation date." />
+  <meta name="robots" content="noindex, nofollow" />
+  <meta name="theme-color" content="#0b0d12" />
+  <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="/assets/favicon.svg" />
+
+  <link rel="stylesheet" href="/css/main.css" />
+  <link rel="stylesheet" href="/css/panels.css" />
+
+  <style>
+    body { opacity: 0; transition: opacity 0.2s ease; }
+    body.ready { opacity: 1; }
+  </style>
+
+  <script>
+    // Apply the saved (or operating-system) theme BEFORE the first paint so
+    // a dark-preferring user never sees a white flash, and vice versa.
+    // Values and storage key must stay in sync with js/theme.js.
+    (function () {
+      var theme = null;
+      try { theme = window.localStorage.getItem("smart-review-theme"); } catch (e) {}
+      if (theme !== "light" && theme !== "dark") {
+        theme = (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches)
+          ? "light" : "dark";
+      }
+      document.documentElement.dataset.theme = theme;
+      document.documentElement.style.colorScheme = theme;
+    })();
+  </script>
+</head>
+<body class="content-body">
+
+<!-- =========================================================
+     Navigation
+     ========================================================= -->
+<nav class="topbar" aria-label="Main navigation">
+  <div class="topbar__logo">
+    <a href="/" style="display:flex; align-items:center; gap:var(--space-2); text-decoration:none; color:inherit;">
+      <div class="logo-icon" aria-hidden="true">CL</div>
+      <div>
+        <span>Smart Review</span>
+        <span class="logo-sub">Rule-Based Code Review Assistant</span>
+      </div>
+    </a>
+  </div>
+
+  <div class="topbar__nav">
+    <a href="/" class="topbar__nav-link">
+      <span aria-hidden="true">⊞</span> Dashboard
+    </a>
+    <a href="/review.html" class="topbar__nav-link">
+      <span aria-hidden="true">⎇</span> Review
+    </a>
+    <a href="/faq.html" class="topbar__nav-link">
+      <span aria-hidden="true">?</span> Guide
+    </a>
+    <a href="/profile/" class="topbar__nav-link active" aria-current="page">
+      <span aria-hidden="true">◍</span> Profile
+    </a>
+  </div>
+
+  <div class="topbar__right">
+    <button type="button" class="theme-toggle" id="theme-toggle" aria-label="Switch to dark theme">
+      <span class="theme-toggle__icon" aria-hidden="true">◐</span>
+      <span data-theme-label>Dark</span>
+    </button>
+    <a class="btn btn-secondary btn-sm" href="/">← Dashboard</a>
+  </div>
+</nav>
+
+<!-- =========================================================
+     Content
+     ========================================================= -->
+<main class="content-page">
+
+  <header class="content-hero">
+    <p class="content-hero__eyebrow">Account</p>
+    <h1 class="content-hero__title">Your profile</h1>
+    <p class="content-hero__lead">
+      These details come straight from your account record. Only you can see or
+      edit them — other users' accounts are never reachable from this page.
+    </p>
+  </header>
+
+  <!-- Loading state: replaced by profile.js as soon as the session and the
+       profile have been fetched (or with an error state if they cannot be). -->
+  <div id="profile-loading" class="card" aria-live="polite">
+    <div class="profile-card__body" style="align-items:center; text-align:center;">
+      <div class="spinner"></div>
+      <p class="form-hint" style="margin:0;">Loading your profile…</p>
+    </div>
+  </div>
+
+  <div id="profile-error" class="card" hidden>
+    <div class="profile-card__body" style="align-items:center; text-align:center;">
+      <div class="empty-state__icon">⚠</div>
+      <p class="profile-status profile-status--err" id="profile-error-text" role="alert"></p>
+      <div class="profile-actions" style="justify-content:center; margin-top:0;">
+        <button type="button" class="btn btn-primary" id="profile-retry">↻ Try again</button>
+        <a class="btn btn-secondary" href="/">← Back to Dashboard</a>
+      </div>
+    </div>
+  </div>
+
+  <div id="profile-content" class="profile-grid" hidden>
+
+    <!-- ── Account summary ─────────────────────────────────── -->
+    <section class="card" aria-labelledby="account-summary-title">
+      <div class="card__header">
+        <h2 class="card__title" id="account-summary-title">Account</h2>
+      </div>
+      <div class="profile-card__body">
+        <div class="profile-identity">
+          <div class="profile-avatar" id="profile-avatar" aria-hidden="true">?</div>
+          <div style="min-width:0;">
+            <div class="profile-identity__name" id="profile-display-name">—</div>
+            <div class="profile-identity__meta" id="profile-display-username">—</div>
+          </div>
+        </div>
+
+        <div>
+          <div class="profile-row">
+            <span class="profile-row__label">Username</span>
+            <span class="profile-row__value" id="field-username">—</span>
+          </div>
+          <div class="profile-row">
+            <span class="profile-row__label">Email</span>
+            <span class="profile-row__value" id="field-email">—</span>
+          </div>
+          <div class="profile-row">
+            <span class="profile-row__label">Member since</span>
+            <span class="profile-row__value" id="field-joined">—</span>
+          </div>
+          <div class="profile-row">
+            <span class="profile-row__label">Projects</span>
+            <span class="profile-row__value">
+              <a href="/" id="field-projects">Open my projects</a>
+            </span>
+          </div>
+        </div>
+
+        <div class="profile-actions">
+          <button type="button" class="btn btn-secondary" id="profile-signout">Sign out</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── Edit form ───────────────────────────────────────── -->
+    <section class="card" aria-labelledby="profile-edit-title">
+      <div class="card__header">
+        <h2 class="card__title" id="profile-edit-title">Edit profile</h2>
+      </div>
+      <form class="profile-card__body" id="profile-form" novalidate>
+        <div class="form-group">
+          <label class="form-label" for="input-first-name">First name</label>
+          <input class="form-input" type="text" id="input-first-name" name="first_name"
+                 maxlength="150" autocomplete="given-name" />
+          <p class="field-error" id="error-first_name" hidden></p>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label" for="input-last-name">Last name</label>
+          <input class="form-input" type="text" id="input-last-name" name="last_name"
+                 maxlength="150" autocomplete="family-name" />
+          <p class="field-error" id="error-last_name" hidden></p>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label" for="input-email">Email</label>
+          <input class="form-input" type="email" id="input-email" name="email"
+                 maxlength="254" autocomplete="email" aria-describedby="hint-email" />
+          <p class="form-hint" id="hint-email">Optional. Used for account notifications only.</p>
+          <p class="field-error" id="error-email" hidden></p>
+        </div>
+
+        <p class="profile-status" id="profile-status" role="status" aria-live="polite"></p>
+
+        <div class="profile-actions" style="margin-top:0;">
+          <button type="submit" class="btn btn-primary" id="profile-save">Save changes</button>
+          <button type="button" class="btn btn-ghost" id="profile-reset">Reset</button>
+        </div>
+
+        <p class="form-hint">
+          Your username, password and permissions cannot be changed here.
+        </p>
+      </form>
+    </section>
+  </div>
+
+</main>
+
+<!-- =========================================================
+     Footer
+     ========================================================= -->
+<footer class="content-footer">
+  <div class="content-footer__cols">
+    <div>
+      <p class="content-footer__brand">Smart Review</p>
+      <p class="content-footer__desc">
+        Free rule-based code review with explainable vulnerability detection for
+        Python, Java, C# and JavaScript.
+      </p>
+    </div>
+    <nav aria-label="Footer">
+      <p class="content-footer__heading">Pages</p>
+      <a href="/">Dashboard</a>
+      <a href="/review.html">Review editor</a>
+      <a href="/faq.html">Code review guide</a>
+      <a href="/profile/">Profile</a>
+    </nav>
+    <nav aria-label="Developer resources">
+      <p class="content-footer__heading">Developers</p>
+      <a href="/api/docs/">API documentation</a>
+      <a href="/api/v1/health/">Service health</a>
+    </nav>
+  </div>
+  <p class="content-footer__legal">
+    © 2026 Smart Review. Source code you upload is encrypted at rest with AES-256-GCM.
+  </p>
+</footer>
+
+<div class="toast-container" id="toast-root" aria-live="polite" aria-atomic="true"></div>
+
+<script type="module">
+  import { initTheme, mountThemeToggle } from "/js/theme.js";
+
+  document.body.classList.add("ready");
+  initTheme();
+  mountThemeToggle(document.getElementById("theme-toggle"));
+</script>
+
+<script type="module" src="/js/profile.js"></script>
+
+</body>
+</html>

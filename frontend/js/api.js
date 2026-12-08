@@ -48,6 +48,41 @@ export async function ensureCsrfToken() {
   return token;
 }
 
+/**
+ * Probe /api/v1/health/ and say WHY it is unreachable.
+ *
+ * This deliberately bypasses request() so three different situations stay
+ * distinguishable — the app must not substitute demo data for a live server
+ * that is merely failing:
+ *
+ *   "ok"      — the server answered 2xx (payload included)
+ *   "error"   — the server answered, but not with 2xx (unhealthy)
+ *   "timeout" — a server is there but did not answer in time
+ *   "offline" — nothing is listening on this origin (standalone preview
+ *               via serve_frontend.py, or the machine is offline)
+ *
+ * @param {number} [timeoutMs]
+ * @returns {Promise<{state: "ok"|"error"|"timeout"|"offline", payload: object|null}>}
+ */
+export async function probeBackend(timeoutMs = 10_000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${BASE_URL}/health/`, {
+      credentials: "same-origin",
+      headers: { Accept: "application/json" },
+      signal: controller.signal,
+    });
+    let payload = null;
+    try { payload = await res.json(); } catch { payload = null; }
+    return { state: res.ok ? "ok" : "error", payload };
+  } catch (err) {
+    return { state: err?.name === "AbortError" ? "timeout" : "offline", payload: null };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 const UNSAFE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
 // ─── Error Class ───────────────────────────────────────────────────────────────────────
@@ -71,6 +106,50 @@ export class ApiError extends Error {
 }
 
 // ─── Core Fetch Helper ───────────────────────────────────────────────────────
+
+/**
+ * Turn an error response body into one readable line.
+ *
+ * DRF returns different shapes: {"detail": "..."}, {"file": ["..."]}, or
+ * nested field errors from serializers. Picking only `detail`/`error` used
+ * to turn {"file": ["The submitted file is empty."]} into "Unknown error".
+ *
+ * @param {any} body Parsed response body
+ * @returns {string|null}
+ * Exported for the frontend test suite (frontend/tests/api_errors.test.mjs).
+ */
+export function describeBodyError(body) {
+  if (!body) return null;
+  if (typeof body === "string") {
+    const text = body.trim();
+    if (!text) return null;
+    // Non-JSON error pages (Django's debug page, proxy error pages) are
+    // useless in a toast and can leak internals — summarise them instead
+    // of dumping markup at the user.
+    if (/^<!doctype|^<html/i.test(text)) {
+      return "The server returned an unexpected response instead of JSON.";
+    }
+    return text.length > 300 ? `${text.slice(0, 300)}…` : text;
+  }
+  if (typeof body !== "object") return String(body);
+  if (typeof body.detail === "string") return body.detail;
+  if (typeof body.error === "string") return body.error;
+
+  const parts = [];
+  for (const [key, value] of Object.entries(body)) {
+    if (typeof value === "string") {
+      if (value.trim()) parts.push(value);
+    } else if (Array.isArray(value)) {
+      value.forEach((v) => {
+        if (typeof v === "string" && v.trim()) parts.push(`${key}: ${v}`);
+      });
+    } else if (value && typeof value === "object") {
+      const nested = describeBodyError(value);
+      if (nested) parts.push(`${key}: ${nested}`);
+    }
+  }
+  return parts.length ? (parts.join(" ").slice(0, 500)) : null;
+}
 
 /**
  * Makes a fetch request with timeout, JSON parsing, and error normalisation.
@@ -139,7 +218,7 @@ async function request(path, options = {}) {
     if (response.status === 401) {
       window.dispatchEvent(new CustomEvent("api:unauthorized", { detail: { path } }));
     }
-    const detail  = body?.detail || body?.error || (typeof body === "string" ? body : "Unknown error");
+    const detail  = describeBodyError(body) || "Unknown error";
     const message = `[${response.status}] ${detail}`;
     throw new ApiError(message, response.status, body);
   }
@@ -196,14 +275,47 @@ export const api = {
     return post("/auth/logout/", {});
   },
 
+  /**
+   * GET /auth/profile/ — the signed-in user's own profile.
+   * @returns {Promise<{id:string, username:string, email:string,
+   *                     first_name:string, last_name:string,
+   *                     date_joined:string}>}
+   * @throws {ApiError} 401 when signed out
+   */
+  getProfile() {
+    return get("/auth/profile/");
+  },
+
+  /**
+   * PATCH /auth/profile/ — update the caller's own profile.
+   *
+   * Only email / first name / last name are editable server-side; anything
+   * else is rejected with 400, so a tampered payload can never change the
+   * username or grant privileges. CSRF is added by request() for PATCH.
+   *
+   * @param {{email?: string, first_name?: string, last_name?: string}} data
+   * @returns {Promise<object>} the updated profile
+   */
+  updateProfile(data) {
+    return request("/auth/profile/", {
+      method: "PATCH",
+      body: JSON.stringify(data),
+    });
+  },
+
   // ── Health ──────────────────────────────────────────────────────────────
 
   /**
    * GET /health/ — Check if the backend is reachable.
+   *
+   * @param {{ services?: string }} [params] `services: "1"` also probes the
+   *   optional Java / C# compiler services (slower — a down service costs a
+   *   few seconds), and reports whether they are enabled on this server.
    * @returns {{ status: string, service: string, database: string }}
    */
-  health() {
-    return get("/health/");
+  health(params = {}) {
+    const qs = new URLSearchParams(params).toString();
+    return get(`/health/${qs ? "?" + qs : ""}`);
   },
 
 

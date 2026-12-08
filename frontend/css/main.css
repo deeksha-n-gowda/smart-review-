@@ -62,9 +62,12 @@
   --status-failed:    #ef4444;
 
   /* Text */
+  /* --text-muted used to be #4a5568 — only 2.3:1 on --bg-base, so labels,
+     hints and captions failed WCAG AA. #828ca1 keeps the same hue family at
+     ≥4.6:1 on every dark surface, including the elevated --bg-overlay. */
   --text-primary:   #e8eaf0;
   --text-secondary: #8892a4;
-  --text-muted:     #4a5568;
+  --text-muted:     #828ca1;
   --text-amber:     #f59e0b;
   --text-code:      #a8d8b0;   /* Greenish tint for inline code */
 
@@ -109,9 +112,86 @@
   --shadow-lg:  0 8px 32px rgba(0,0,0,0.6);
   --shadow-amber: 0 0 20px rgba(245, 158, 11, 0.15);
 
+  /* Hover wash for editor lines — overridden by the light theme above. */
+  --line-hover:   rgba(255, 255, 255, 0.015);
+
+  /* Glyph inside the coloured gutter markers: dark on the bright dark-theme
+     dots, white on the darkened light-theme dots (both ≥4.5:1). */
+  --marker-fg:    var(--bg-base);
+
   --transition-fast: 120ms ease;
   --transition-med:  240ms ease;
   --transition-slow: 400ms ease;
+
+  /* Hover tone for the primary (amber) button — themed separately from
+     --amber-bright so a light theme can darken it without touching the
+     brand colour used elsewhere. */
+  --btn-primary-hover: #fbbf24;
+}
+
+
+/* ============================================================
+   Light theme
+   ============================================================
+   Applied when <html data-theme="light"> (set before first paint by the
+   inline script in each page's <head>, then maintained by js/theme.js).
+
+   Only design tokens are redefined — every rule in this app already reads
+   them, so there is no second stylesheet to keep in sync. Values are chosen
+   for WCAG AA contrast on the light surfaces: the accent, severity and
+   status colours are the same hues as the dark palette, darkened enough to
+   stay readable as text.
+   ============================================================ */
+[data-theme="light"] {
+  /* Surfaces — white cards on a cool paper background */
+  --bg-base:        #f5f7fa;
+  --bg-surface:     #ffffff;
+  --bg-raised:      #eef1f6;   /* inputs, raised rows */
+  --bg-overlay:     #e8ecf3;   /* modals' inner surfaces, inline code */
+  --bg-hover:       #e9edf4;
+
+  --border-subtle:  #e3e8ef;
+  --border-default: #cfd7e3;
+  --border-strong:  #a9b4c6;
+
+  /* Brand amber, darkened so links/labels pass AA on white (and on the
+     raised surface, where #b45309 landed at 4.44:1) */
+  --amber-bright:   #ad4f08;
+  --amber-soft:     #92400e;
+  --amber-dim:      #7c2d12;
+  --amber-glow:     rgba(173, 79, 8, 0.14);
+  --amber-glow-lg:  rgba(173, 79, 8, 0.07);
+  --btn-primary-hover: #d97706;
+
+  /* Severity — same hues, AA-safe as text on white */
+  --sev-critical:   #dc2626;
+  --sev-critical-bg: rgba(220, 38, 38, 0.09);
+  --sev-high:       #c2410c;
+  --sev-high-bg:    rgba(194, 65, 12, 0.09);
+  --sev-medium:     #a16207;
+  --sev-medium-bg:  rgba(161, 98, 7, 0.10);
+  --sev-low:        #15803d;
+  --sev-low-bg:     rgba(21, 128, 61, 0.09);
+  --sev-info:       #0369a1;
+  --sev-info-bg:    rgba(3, 105, 161, 0.09);
+
+  --status-pending:   #475569;
+  --status-analyzing: #0369a1;
+  --status-complete:  #15803d;
+  --status-failed:    #dc2626;
+
+  /* Text */
+  --text-primary:   #131720;
+  --text-secondary: #4b5563;
+  --text-muted:     #5f6a79;
+  --text-amber:     #ad4f08;
+  --text-code:      #166534;
+
+  /* Hover wash on hovered code lines (the dark value is near-invisible
+     on white) */
+  --line-hover:     rgba(19, 23, 32, 0.04);
+
+  --marker-fg:      #ffffff;
 }
 
 
@@ -352,6 +432,24 @@ img, svg { display: block; }
   margin-left: auto;
 }
 
+/* Shown by default, hidden by the ≤640px media query below (an inline
+   display would beat that rule, which is why this lives here). */
+#health-indicator {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Off-canvas projects drawer control — only needed (and only shown) once
+   the sidebar stops being a column, at ≤900px.
+   `.btn` below sets `display: inline-flex` on the same element with equal
+   specificity, so these two rules are written as `.btn.sidebar-toggle`
+   (higher specificity) to actually win at every width. */
+.btn.sidebar-toggle { display: none; }
+@media (max-width: 900px) {
+  .btn.sidebar-toggle { display: inline-flex; }
+}
+
 /* Content area under topbar */
 .app-content {
   flex: 1;
@@ -509,8 +607,8 @@ img, svg { display: block; }
   border-color: var(--amber-bright);
 }
 .btn-primary:hover {
-  background: #fbbf24;
-  border-color: #fbbf24;
+  background: var(--btn-primary-hover);
+  border-color: var(--btn-primary-hover);
   box-shadow: 0 0 16px rgba(245, 158, 11, 0.3);
 }
 .btn-primary:active {
@@ -621,6 +719,13 @@ img, svg { display: block; }
 .lang-tag.java       { color: #ce9178; border-color: rgba(206, 145, 120, 0.25); background: rgba(206, 145, 120, 0.06); }
 .lang-tag.csharp     { color: #9cdcfe; border-color: rgba(156, 220, 254, 0.25); background: rgba(156, 220, 254, 0.06); }
 .lang-tag.javascript { color: #dcdcaa; border-color: rgba(220, 220, 170, 0.25); background: rgba(220, 220, 170, 0.06); }
+
+/* The language-tag colours above are tuned for the dark palette; the same
+   hues darkened stay legible on white. */
+[data-theme="light"] .lang-tag.python     { color: #0f766e; border-color: rgba(15, 118, 110, 0.30); background: rgba(15, 118, 110, 0.07); }
+[data-theme="light"] .lang-tag.java       { color: #9a3412; border-color: rgba(154, 52, 18, 0.30); background: rgba(154, 52, 18, 0.07); }
+[data-theme="light"] .lang-tag.csharp     { color: #1d4ed8; border-color: rgba(29, 78, 216, 0.30); background: rgba(29, 78, 216, 0.07); }
+[data-theme="light"] .lang-tag.javascript { color: #854d0e; border-color: rgba(133, 77, 14, 0.30); background: rgba(133, 77, 14, 0.07); }
 
 
 /* ============================================================
@@ -1481,6 +1586,41 @@ img, svg { display: block; }
   .sidebar.open { left: 0; }
   :root { --sidebar-width: 260px; }
 
+  /* Tablet and below: logo + account controls + actions on one row, the
+     nav/breadcrumbs on their own row below, and the right-hand group
+     allowed to wrap. Without this the account badge and "New Project"
+     button ran past the right edge and were clipped by .app-shell. */
+  .topbar {
+    height: auto;
+    min-height: var(--topbar-height);
+    flex-wrap: wrap;
+    align-content: center;
+    padding-top: var(--space-2);
+    padding-bottom: var(--space-2);
+  }
+  .topbar__nav,
+  .topbar__crumbs {
+    order: 3;
+    flex: 1 1 100%;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .topbar__nav::-webkit-scrollbar,
+  .topbar__crumbs::-webkit-scrollbar { display: none; }
+  .topbar__right {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--space-2);
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  /* Health readout + rule are chrome a narrow screen doesn't need; they
+     cost ~150px and force the account controls onto extra rows. */
+  #health-indicator,
+  .topbar .divider--vertical { display: none; }
+
   /* Content page columns collapse */
   .content-footer__cols { grid-template-columns: 1fr; }
   .seo-steps { grid-template-columns: 1fr; }
@@ -1516,10 +1656,18 @@ img, svg { display: block; }
   .topbar__nav-link { font-size: var(--text-xs); padding: 0 var(--space-2); white-space: nowrap; }
   .logo-sub { display: none; }
 
-  /* Health readout + the vertical rule are chrome a phone doesn't need;
-     they push the logo past the left edge. */
-  #health-indicator,
-  .topbar .divider--vertical { display: none; }
+  /* Health readout + the vertical rule are hidden from ≤900px (see the
+     block above): they push the logo past the left edge on a phone. */
+
+  /* Theme toggle + actions must never run off the right edge: let the
+     group wrap instead of clipping the "New Project" button. */
+  .topbar__right {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--space-2);
+    max-width: 100%;
+    min-width: 0;
+  }
 
   /* Review page: keyboard hints and the breadcrumb prefix are noise on a
      phone — keep only the current file name. */
@@ -1532,4 +1680,188 @@ img, svg { display: block; }
   .content-hero__actions .btn { width: 100%; justify-content: center; }
   .content-table { font-size: var(--text-xs); }
   .content-table th, .content-table td { padding: var(--space-2); }
+}
+
+
+/* ============================================================
+   Theme toggle (js/theme.js)
+   ============================================================
+   A real <button>, so it is reachable by keyboard and announced as a
+   button; theme.js keeps its accessible name in step with what it does.
+   ============================================================ */
+.theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--bg-raised);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.7;
+  white-space: nowrap;
+  transition: color var(--transition-fast),
+              border-color var(--transition-fast),
+              background var(--transition-fast);
+}
+.theme-toggle:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+}
+.theme-toggle:focus-visible {
+  outline: 2px solid var(--amber-bright);
+  outline-offset: 2px;
+}
+.theme-toggle__icon {
+  font-size: 13px;
+  line-height: 1;
+}
+
+
+/* ============================================================
+   Demo-mode pill (review.js)
+   ============================================================
+   Shown only when the page is served with no API on its origin
+   (standalone preview). Sits bottom-left so it never covers the toast
+   stack, and cannot be dismissed, so sample results are never mistaken
+   for a real analysis.
+   ============================================================ */
+.demo-pill {
+  position: fixed;
+  left: var(--space-4);
+  bottom: var(--space-4);
+  z-index: 9998;
+  max-width: min(420px, calc(100vw - 2rem));
+  padding: var(--space-2) var(--space-4);
+  background: var(--bg-overlay);
+  color: var(--text-primary);
+  border: 1px solid var(--amber-bright);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+}
+
+
+/* ============================================================
+   Analyzer availability note (review.js)
+   ============================================================ */
+.analyzer-note {
+  margin: var(--space-3) var(--space-3) 0;
+  padding: var(--space-2) var(--space-3);
+  background: var(--sev-info-bg);
+  border: 1px solid var(--sev-info);
+  border-radius: var(--radius-md);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: 1.55;
+}
+.analyzer-note[hidden] { display: none; }
+
+
+/* ============================================================
+   Profile page (/profile/)
+   ============================================================ */
+.profile-grid {
+  display: grid;
+  grid-template-columns: minmax(240px, 300px) 1fr;
+  gap: var(--space-5);
+  align-items: start;
+  margin-top: var(--space-5);
+}
+
+@media (max-width: 760px) {
+  .profile-grid { grid-template-columns: 1fr; }
+}
+
+.profile-card__body {
+  padding: var(--space-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.profile-avatar {
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--amber-glow);
+  border: 1px solid var(--amber-dim);
+  color: var(--amber-bright);
+  font-size: var(--text-xl);
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+.profile-identity {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.profile-identity__name {
+  font-size: var(--text-md);
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.profile-identity__meta {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+  word-break: break-word;
+}
+
+.profile-row {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: var(--text-sm);
+}
+.profile-row:last-child { border-bottom: 0; }
+
+.profile-row__label {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  flex-shrink: 0;
+  padding-top: 2px;
+}
+
+.profile-row__value {
+  color: var(--text-primary);
+  text-align: right;
+  word-break: break-word;
+}
+
+.profile-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin-top: var(--space-4);
+}
+
+.profile-status {
+  min-height: 1.2em;
+  font-size: var(--text-sm);
+}
+.profile-status--ok   { color: var(--status-complete); }
+.profile-status--err  { color: var(--sev-critical); }
+
+.field-error {
+  font-size: var(--text-xs);
+  color: var(--sev-critical);
+  margin-top: var(--space-1);
+}
+.form-input[aria-invalid="true"] {
+  border-color: var(--sev-critical);
 }

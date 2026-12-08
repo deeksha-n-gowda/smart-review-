@@ -134,6 +134,22 @@
 
   <link rel="stylesheet" href="css/main.css" />
   <link rel="stylesheet" href="css/panels.css" />
+  <meta name="theme-color" content="#0b0d12" />
+
+  <script>
+    // Apply the saved (or OS) theme BEFORE first paint so there is no flash
+    // of the wrong colour scheme. Must stay in sync with js/theme.js.
+    (function () {
+      var theme = null;
+      try { theme = window.localStorage.getItem("smart-review-theme"); } catch (e) {}
+      if (theme !== "light" && theme !== "dark") {
+        theme = (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches)
+          ? "light" : "dark";
+      }
+      document.documentElement.dataset.theme = theme;
+      document.documentElement.style.colorScheme = theme;
+    })();
+  </script>
 </head>
 <body class="content-body">
 
@@ -160,9 +176,16 @@
     <a href="/faq.html" class="topbar__nav-link active" aria-current="page">
       <span aria-hidden="true">?</span> Guide
     </a>
+    <a href="/profile/" class="topbar__nav-link">
+      <span aria-hidden="true">◍</span> Profile
+    </a>
   </div>
 
   <div class="topbar__right">
+    <button type="button" class="theme-toggle" id="theme-toggle" aria-label="Switch to dark theme">
+      <span class="theme-toggle__icon" aria-hidden="true">◐</span>
+      <span data-theme-label>Dark</span>
+    </button>
     <a class="btn btn-primary btn-sm" href="/">+ New Project</a>
   </div>
 </nav>
@@ -539,6 +562,15 @@
     © 2026 Smart Review. Source code you upload is encrypted at rest with AES-256-GCM.
   </p>
 </footer>
+
+<script type="module">
+  import { initTheme, mountThemeToggle } from "/js/theme.js";
+
+  // The inline head script already applied the theme; this keeps the
+  // toggle in step and lets it follow OS changes until the user chooses.
+  initTheme();
+  mountThemeToggle(document.getElementById("theme-toggle"));
+</script>
 
 </body>
 </html>

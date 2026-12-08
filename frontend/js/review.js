@@ -18,7 +18,7 @@
  *       c. Fetches the XAI explanation from the API.
  */
 
-import { api, ApiError, useMockData }         from "./api.js";
+import { api, ApiError, useMockData, probeBackend } from "./api.js";
 import { initAuth }                            from "./auth.js";
 import { CodeEditor }                          from "./editor.js";
 import { createExplanationChart }              from "./shap_chart.js";
@@ -86,6 +86,14 @@ class ReviewPage {
     this.aiReview        = null;
     this.aiReviewFetched = false;
     this.aiRunning       = false;
+
+    // Loading state machine — guards against duplicate/stale loads and
+    // drives the "analysis still running" poll. Every request must end in
+    // a rendered state; nothing may leave a spinner running indefinitely.
+    this._loadingFile = null;   // file id whose load is in flight
+    this._loadToken   = 0;      // incremented per load; stale responses drop
+    this._pollTimer   = null;   // pending/analyzing poll timer
+    this._serviceProbe = null;  // java/csharp compiler-service availability
   }
 
   // ── Initialization ─────────────────────────────────────────────────────
@@ -96,33 +104,73 @@ class ReviewPage {
     this.fileId    = params.get("file");
     this.projectId = params.get("project");
 
-    // Check if backend is up; fall back to mock data if not
+    // ── 1. Build the app shell BEFORE the first await ──────────────────
+    // review.html shows a static "Loading code review…" spinner until the
+    // layout exists. Building it first means every later failure has panes
+    // to render into, so the spinner can never become permanent.
     try {
-      await api.health();
-    } catch {
-      useMockData();
-      // In mock mode, use hardcoded IDs
-      if (!this.fileId) this.fileId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
-      Toast.info("Running in demo mode — backend not connected.");
+      this._buildLayout();
+      this._initEditor();
+      this._bindUI();
+    } catch (err) {
+      console.error("ReviewPage could not build its layout:", err);
+      this._showFatal("Could not start the review page.", err);
+      return;
     }
 
-    // Authentication gate — every data endpoint requires a session.
-    // Blocks with the sign-in modal until signed in (page reloads on
-    // success), or falls back to demo mode when the backend is down.
+    this._setSidebarLoading("Connecting to the analysis server…");
+
+    // ── 2. Session expiry while the page is open ────────────────────────
+    // api.js dispatches this on every 401. Render a sign-in state instead
+    // of leaving spinners running behind the auth modal.
+    window.addEventListener("api:unauthorized", () => this._showSessionRequired());
+
+    // ── 3. Backend probe ────────────────────────────────────────────────
+    // Separates "nothing listens on this origin" (standalone preview →
+    // loudly-labelled demo mode) from "the server answered but is unhealthy"
+    // (real failure → visible error + retry). A live server that fails must
+    // never silently be handed demo data.
+    const probe = await this._probeBackend();
+    if (probe === "offline") {
+      useMockData();
+      if (!this.fileId) this.fileId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+      this._showDemoMode();
+    } else if (probe !== "ok") {
+      this._showFatal(
+        probe === "timeout"
+          ? "The analysis server did not respond within 10 seconds."
+          : "The analysis server reported a problem — it may still be starting up.",
+        null,
+      );
+      return;
+    }
+
+    // ── 4. Authentication gate ─────────────────────────────────────────
+    // Blocks behind the sign-in modal (the page reloads on success).
+    // Any other failure is reported to the user, not swallowed.
     try {
       await initAuth();
-    } catch {
-      useMockData();
-      if (!this.fileId) this.fileId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
-      Toast.info("Backend unreachable — running in demo mode.");
+    } catch (err) {
+      console.error("Session check failed:", err);
+      this._showFatal("Could not verify your session.", err);
+      return;
     }
 
-    // Build the page structure
-    this._buildLayout();
-    this._initEditor();
-    this._bindUI();
+    // ── 5. Load data — every branch below ends in a rendered state ─────
+    try {
+      await this._loadInitial();
+    } catch (err) {
+      console.error("ReviewPage data load failed:", err);
+      this._showFatal("Could not load the review.", err);
+    }
+  }
 
-    // Load file data
+  /**
+   * Resolve ?project= / ?file= into an open file, or a visible empty state.
+   * Called from init() inside a try/catch so a rejection here surfaces as a
+   * message with a retry button instead of an endless spinner.
+   */
+  async _loadInitial() {
     if (!this.fileId && this.projectId) {
       // Dashboard links carry only ?project= — resolve it to the project's
       // files, create tabs for all, and load the first analyzed file.
@@ -138,7 +186,7 @@ class ReviewPage {
         this._buildFileTabs();
 
         // Determine which file to load initially
-        let chosen = this.projectFiles.find(f => f.status === "complete") || this.projectFiles[0];
+        const chosen = this.projectFiles.find(f => f.status === "complete") || this.projectFiles[0];
         if (chosen && chosen.id) {
           this.fileId = chosen.id;
           this.currentFileIndex = this.projectFiles.findIndex(f => f.id === chosen.id);
@@ -150,8 +198,11 @@ class ReviewPage {
         await this._loadFile(this.fileId);
       } catch (err) {
         console.warn("Could not load project files:", err);
-        this._showEditorEmpty(`Could not load project: ${err.message}`);
-        return;
+        this._showEditorEmpty(
+          `Could not load project: ${err.message}`,
+          "Project unavailable",
+          "⚠",
+        );
       }
     } else if (this.fileId) {
       // Direct file link (?file=) - still need to load project to build tabs
@@ -171,6 +222,123 @@ class ReviewPage {
     }
   }
 
+  // ── Loading / failure states ─────────────────────────────────────────
+
+  /**
+   * Probe the backend via the shared helper (api.js) so "nothing listens on
+   * this origin" stays distinguishable from "the server answered but is
+   * unhealthy". See probeBackend() for the four possible states.
+   *
+   * @returns {Promise<"ok"|"offline"|"timeout"|"error">}
+   */
+  async _probeBackend() {
+    try {
+      const { state } = await probeBackend();
+      return state;
+    } catch {
+      return "error";
+    }
+  }
+
+  /** Spinner + caption inside the vulnerability sidebar. */
+  _setSidebarLoading(text) {
+    const listEl = document.getElementById("vuln-list");
+    if (!listEl) return;
+    listEl.innerHTML = `
+      <div class="empty-state" style="padding: 2rem 1rem;">
+        <div class="spinner spinner--sm"></div>
+        <div class="empty-state__desc font-serif" style="margin-top: var(--space-3);">${this._esc(text)}</div>
+      </div>`;
+  }
+
+  /** Non-spinning sidebar message (icon + title + description). */
+  _setSidebarState(icon, title, desc) {
+    const listEl = document.getElementById("vuln-list");
+    if (!listEl) return;
+    listEl.innerHTML = `
+      <div class="empty-state" style="padding: 2rem 1rem;">
+        <div class="empty-state__icon">${icon}</div>
+        <div class="empty-state__title">${this._esc(title)}</div>
+        <div class="empty-state__desc font-serif">${this._esc(desc)}</div>
+      </div>`;
+  }
+
+  /** Replace the file tab's "Loading…" label once a terminal state shows. */
+  _clearFileTabLoading(label = "—") {
+    const tab = document.getElementById("current-file-tab");
+    if (tab && /Loading/.test(tab.textContent)) {
+      tab.innerHTML = `
+        <span class="file-tab__indicator" style="background: var(--status-pending);"></span>
+        <span>${this._esc(label)}</span>`;
+    }
+  }
+
+  /**
+   * Last-resort state: nothing on this page may keep spinning forever.
+   * Renders a readable error with Retry / Dashboard actions into whichever
+   * container exists (the editor pane, or <main> if the layout itself failed).
+   */
+  _showFatal(message, err) {
+    const detail = err?.message ? String(err.message) : "";
+    const desc = [message, detail].filter(Boolean).join(" ");
+    const html = `
+      <div class="empty-state" style="flex:1; height:100%;">
+        <div class="empty-state__icon">⚠</div>
+        <div class="empty-state__title">Review unavailable</div>
+        <div class="empty-state__desc font-serif">${this._esc(desc)}</div>
+        <div style="display:flex; gap:var(--space-3); margin-top:var(--space-4); flex-wrap:wrap; justify-content:center;">
+          <button class="btn btn-primary" id="review-retry-btn" type="button">↻ Try again</button>
+          <a href="/" class="btn btn-secondary">← Back to Dashboard</a>
+        </div>
+      </div>`;
+
+    if (!this._showEditorState(html)) {
+      if (this.editorContainerEl) {
+        this.editorContainerEl.innerHTML = html;
+      } else {
+        const main = document.querySelector("main") || document.getElementById("app-content") || document.body;
+        main.innerHTML = html;
+      }
+    }
+    this._setSidebarState("⚠", "Cannot load review", desc);
+    this._clearFileTabLoading();
+    document.getElementById("review-retry-btn")
+      ?.addEventListener("click", () => window.location.reload());
+    console.error("ReviewPage:", desc);
+    Toast.error(desc);
+  }
+
+  /** Signed out / session expired: show why the page is not loading data. */
+  _showSessionRequired() {
+    const desc = "Sign in to load this review. Your session may have expired.";
+    this._stopAnalysisPolling();
+    this._setSidebarState("🔒", "Sign in required", desc);
+    this._clearFileTabLoading();
+    if (this._showEditorState(`
+      <div class="empty-state" style="flex:1; height:100%;">
+        <div class="empty-state__icon">🔒</div>
+        <div class="empty-state__title">Sign in to continue</div>
+        <div class="empty-state__desc font-serif">${this._esc(desc)}</div>
+        <button class="btn btn-primary" id="review-signin-btn" type="button" style="margin-top:var(--space-4);">Sign in</button>
+      </div>`)) {
+      document.getElementById("review-signin-btn")
+        ?.addEventListener("click", () => { initAuth().catch(() => {}); });
+    }
+  }
+
+  /** Standalone preview (no backend on this origin): say so, persistently. */
+  _showDemoMode() {
+    const msg = "Demo mode — no analysis server on this origin. The findings shown are sample data, not a real analysis.";
+    Toast.show(msg, "warning", 600_000);
+    if (document.getElementById("demo-pill")) return;
+    const pill = document.createElement("div");
+    pill.id = "demo-pill";
+    pill.className = "demo-pill";
+    pill.setAttribute("role", "status");
+    pill.textContent = "⚠ Demo mode — sample data, not a real analysis";
+    document.body.appendChild(pill);
+  }
+
   // ── Layout Construction ────────────────────────────────────────────────
 
   _buildLayout() {
@@ -178,6 +346,12 @@ class ReviewPage {
     const main = document.querySelector("main") || document.body;
     main.innerHTML = "";
     main.className = "app-content";
+    // The static markup ships aria-label="Loading" / aria-live for the
+    // pre-JS spinner; once real content renders, screen readers must not
+    // keep announcing a page that is still "Loading".
+    main.removeAttribute("aria-label");
+    main.removeAttribute("aria-live");
+    main.removeAttribute("aria-busy");
 
     // ── Left: Vulnerability sidebar ──
     this.vulnSidebarEl = this._createElement("div", "vuln-sidebar");
@@ -192,6 +366,7 @@ class ReviewPage {
           <span class="filter-chip" data-filter="low">Low</span>
         </div>
       </div>
+      <div class="analyzer-note" id="analyzer-note" role="status" hidden></div>
       <div class="vuln-sidebar__list" id="vuln-list">
         <div class="empty-state">
           <div class="spinner spinner--sm"></div>
@@ -307,8 +482,42 @@ class ReviewPage {
   }
 
   _initEditor() {
-    this.editor = new CodeEditor(this.editorContainerEl);
+    // CodeEditor appends its toolbar/scroll shell to the element it is given
+    // ONCE, at construction. State cards (empty, failure, fatal) therefore
+    // render into a separate sibling layer: overwriting the editor's own
+    // container used to destroy that shell, so loading another file after an
+    // error left the error card on screen forever.
+    this.editorHostEl  = document.createElement("div");
+    this.editorHostEl.style.cssText =
+      "flex:1; display:flex; flex-direction:column; overflow:hidden; min-height:0;";
+    this.editorStateEl = document.createElement("div");
+    this.editorStateEl.style.cssText =
+      "flex:1; display:flex; flex-direction:column; overflow:auto; min-height:0;";
+    this.editorStateEl.hidden = true;
+
+    this.editorContainerEl.innerHTML = "";
+    this.editorContainerEl.appendChild(this.editorHostEl);
+    this.editorContainerEl.appendChild(this.editorStateEl);
+
+    this.editor = new CodeEditor(this.editorHostEl);
     this.editor.onVulnerabilitySelect = (vuln) => this._onVulnSelected(vuln);
+  }
+
+  /** Render a full-pane state card (empty / error / sign-in) over the editor. */
+  _showEditorState(html) {
+    if (!this.editorStateEl || !this.editorHostEl) return false;
+    this.editorStateEl.innerHTML = html;
+    this.editorStateEl.hidden = false;
+    this.editorHostEl.hidden = true;
+    return true;
+  }
+
+  /** Remove any state card and bring the code editor back. */
+  _hideEditorState() {
+    if (!this.editorStateEl || !this.editorHostEl) return;
+    this.editorStateEl.innerHTML = "";
+    this.editorStateEl.hidden = true;
+    this.editorHostEl.hidden = false;
   }
 
   _bindUI() {
@@ -347,15 +556,32 @@ class ReviewPage {
   // ── Data Loading ───────────────────────────────────────────────────────
 
   async _loadFile(fileId) {
+    if (!fileId) {
+      this._showEditorEmpty("No file selected. Open a project from the dashboard.");
+      return;
+    }
+
+    // Duplicate-submission guard: a second request for the file already in
+    // flight is dropped, and a token makes any stale response harmless when
+    // the user clicks through file tabs quickly.
+    if (this._loadingFile === fileId) return;
+    this._loadingFile = fileId;
+    const token = ++this._loadToken;
+    this._stopAnalysisPolling();
+    this._setSidebarLoading("Loading analysis…");
+
     try {
       // Parallel fetch: file metadata + source code
       const [fileData, sourceData] = await Promise.all([
         api.getFile(fileId),
         api.getFileSource(fileId),
       ]);
+      if (token !== this._loadToken) return;   // superseded — drop the result
 
       this.fileData   = fileData;
-      this.sourceCode = sourceData.source || sourceData;
+      this.sourceCode = (sourceData && typeof sourceData === "object"
+        ? sourceData.source
+        : sourceData) ?? "";
 
       // Update file tab label (the tab for the current file index)
       const currentTab = this.fileTabsEl.querySelector(`.file-tab[data-index="${this.currentFileIndex}"]`);
@@ -367,7 +593,7 @@ class ReviewPage {
         currentTab.innerHTML = `
           <span class="file-tab__indicator ${severityClass}"></span>
           <span class="lang-tag ${langClass}" style="margin:0; border:none; background:none; font-size:11px;">${langClass}</span>
-          ${fileData.filename}
+          ${this._esc(fileData.filename)}
         `;
       }
 
@@ -383,24 +609,211 @@ class ReviewPage {
       }
       document.title = `${fileData.filename} — CodeLens`;
 
-      // Render editor
+      // Render editor — the source is real data in every state below.
+      this._hideEditorState();
       this.editor.loadFile(fileData, this.sourceCode);
-
-      // Render vulnerability list
-      this._renderVulnList();
 
       // A new file means a new AI review context — clear the cached one.
       this.aiReview  = null;
       this.aiReviewFetched = false;
       this.aiRunning = false;
 
+      // ── Terminal states, decided by the analysis status ──────────────
+      // "complete" → findings (or an honest "no issues found").
+      // "pending"/"analyzing" → keep the indicator visible and poll.
+      // "failed" → show the server's real error, never an empty success.
+      const analysisStatus = fileData.status;
+      if (analysisStatus === "pending" || analysisStatus === "analyzing") {
+        this._setSidebarLoading("Analysis is still running — results will appear automatically…");
+        this._clearFileTabLoading("analyzing");
+        this._pollAnalysis(fileId, token, 0);
+        return;
+      }
+      if (analysisStatus === "failed") {
+        this._showAnalysisFailed(fileData);
+        return;
+      }
+
+      // Render vulnerability list
+      this._renderVulnList();
+      this._noteAnalyzerAvailability(fileData);
+
+      if (!String(this.sourceCode).trim()) {
+        this._setSidebarState("📄", "Empty file",
+          "This file contains no code, so there is nothing to analyze.");
+      }
+
       Toast.success(`Loaded ${fileData.filename} — ${fileData.vulnerabilities?.length || 0} issues found.`);
 
     } catch (err) {
+      if (token !== this._loadToken) return;
       console.error("Failed to load file:", err);
-      this._showEditorEmpty(`Failed to load file: ${err.message}`);
-      Toast.error(`Could not load file. ${err.message}`);
+
+      const status = err instanceof ApiError ? err.status : 0;
+      const hint = status === 401
+        ? "Your session has expired."
+        : status === 404
+          ? "This file does not exist, or it belongs to another account."
+          : status === 0
+            ? "Network error or timeout — check your connection and try again."
+            : err.message;
+
+      if (status === 401) {
+        // api.js already dispatched api:unauthorized (modal opens); make the
+        // page behind it say why instead of spinning.
+        this._showSessionRequired();
+        return;
+      }
+
+      this._showEditorEmpty(`Could not load this file. ${hint}`, "Load failed", "⚠");
+      Toast.error(`Could not load file. ${hint}`);
+    } finally {
+      if (token === this._loadToken) this._loadingFile = null;
     }
+  }
+
+  /**
+   * Poll a file whose analysis has not finished yet. The upload path runs
+   * analysis synchronously, so this only matters for files left mid-run by a
+   * dropped connection or a re-triggered analysis — the page must not present
+   * that as either success or an endless spinner.
+   */
+  _pollAnalysis(fileId, token, attempt = 0) {
+    if (token !== this._loadToken) return;
+    if (attempt >= 20) {                       // ~60s of waiting
+      this._setSidebarState("⏳", "Analysis not finished",
+        "The analysis is still marked as in progress. Use ↺ Re-analyze to run it again.");
+      return;
+    }
+    this._pollTimer = setTimeout(async () => {
+      if (token !== this._loadToken) return;
+      try {
+        const fresh = await api.getFile(fileId);
+        if (token !== this._loadToken) return;
+        if (fresh.status === "complete" || fresh.status === "failed") {
+          await this._loadFile(fileId);        // re-render the real outcome
+        } else {
+          this._pollAnalysis(fileId, token, attempt + 1);
+        }
+      } catch (err) {
+        if (token !== this._loadToken) return;
+        if (err instanceof ApiError && err.status === 401) {
+          this._showSessionRequired();
+          return;
+        }
+        console.warn("Analysis poll failed:", err);
+        this._pollAnalysis(fileId, token, attempt + 1);
+      }
+    }, 3000);
+  }
+
+  _stopAnalysisPolling() {
+    if (this._pollTimer) {
+      clearTimeout(this._pollTimer);
+      this._pollTimer = null;
+    }
+  }
+
+  /**
+   * Analysis finished badly. Show the server's own error message with a
+   * retry, and keep the uploaded source reachable — never present a failed
+   * analysis as a clean result.
+   */
+  _showAnalysisFailed(fileData) {
+    const detail = fileData.error_message ||
+      "The analyzer did not produce a result for this file.";
+    this._setSidebarState("✕", "Analysis failed", detail);
+    this._clearFileTabLoading("failed");
+    Toast.error(`Analysis failed for ${fileData.filename}.`);
+
+    const shown = this._showEditorState(`
+      <div class="empty-state" style="flex:1; height:100%;">
+        <div class="empty-state__icon">✕</div>
+        <div class="empty-state__title">Analysis failed</div>
+        <div class="empty-state__desc font-serif">${this._esc(detail)}</div>
+        <div style="display:flex; gap:var(--space-3); margin-top:var(--space-4); flex-wrap:wrap; justify-content:center;">
+          <button class="btn btn-primary" id="retry-analyze-btn" type="button">↺ Run analysis again</button>
+          <button class="btn btn-secondary" id="show-source-btn" type="button">View source</button>
+        </div>
+      </div>`);
+    if (!shown) return;
+
+    document.getElementById("show-source-btn")?.addEventListener("click", () => {
+      this._hideEditorState();
+      this.editor.loadFile(fileData, this.sourceCode);
+    });
+
+    const retryBtn = document.getElementById("retry-analyze-btn");
+    retryBtn?.addEventListener("click", async () => {
+      if (retryBtn.disabled) return;                 // no duplicate submits
+      retryBtn.disabled = true;
+      retryBtn.textContent = "Analyzing…";
+      try {
+        await api.analyzeFile(fileData.id);
+        Toast.info("Analysis restarted…");
+        await this._loadFile(fileData.id);
+      } catch (err) {
+        const detail2 = err instanceof ApiError && err.status === 401
+          ? "Your session has expired."
+          : err.message;
+        Toast.error(`Could not re-run analysis: ${detail2}`);
+        retryBtn.disabled = false;
+        retryBtn.textContent = "↺ Run analysis again";
+      }
+    });
+  }
+
+  /**
+   * Java / C# compiler diagnostics need an optional analysis service. When
+   * it is switched off or unreachable, say so next to the findings instead
+   * of implying compiler-level results were produced.
+   */
+  _noteAnalyzerAvailability(fileData) {
+    const note = document.getElementById("analyzer-note");
+    const lang = String(fileData.language || "").toLowerCase();
+    // Never carry the note over from a previous file — it names a specific
+    // language's compiler, so showing it on a Python file would be wrong.
+    if (note) note.hidden = true;
+    if (lang !== "java" && lang !== "csharp") return;
+
+    const render = (probe) => {
+      if (!note) return;
+      if (!probe || probe.unknown) { note.hidden = true; return; }
+      const label = lang === "java" ? "Java compiler diagnostics" : "C# (Roslyn) diagnostics";
+      if (probe.enabled === false) {
+        note.hidden = false;
+        note.textContent = `${label} are disabled on this server — the findings below come from the rule engine only.`;
+      } else if (probe.up === false) {
+        note.hidden = false;
+        note.textContent = `${label} are unavailable right now — the findings below come from the rule engine only.`;
+      } else {
+        note.hidden = true;
+      }
+    };
+    if (this._serviceProbe && this._serviceProbe !== "pending") {
+      render(this._serviceProbe);
+      return;
+    }
+    if (this._serviceProbe === "pending") return;
+
+    this._serviceProbe = "pending";
+    api.health({ services: "1" })
+      .then((payload) => {
+        const svc = payload?.microservices?.[lang === "java" ? "java" : "csharp"];
+        const status = String(svc?.status || "").toLowerCase();
+        this._serviceProbe = {
+          enabled: typeof payload?.microservices_enabled === "boolean"
+            ? payload.microservices_enabled : null,
+          up: status ? !["unreachable", "error", "timeout", "down"].includes(status) : null,
+          unknown: !status,
+        };
+        render(this._serviceProbe);
+      })
+      .catch(() => {
+        // Unknown — show nothing rather than an unverified claim.
+        this._serviceProbe = { unknown: true };
+        render(this._serviceProbe);
+      });
   }
 
   async _loadExplanation(vulnId) {
@@ -1240,17 +1653,29 @@ class ReviewPage {
 
   // ── Utilities ─────────────────────────────────────────────────────────
 
-  _showEditorEmpty(message) {
-    if (this.editorContainerEl) {
+  _showEditorEmpty(message, title = "No file loaded", icon = "📂") {
+    if (!this._showEditorState(`
+      <div class="empty-state" style="flex:1; height:100%;">
+        <div class="empty-state__icon">${icon}</div>
+        <div class="empty-state__title">${this._esc(title)}</div>
+        <div class="empty-state__desc font-serif">${this._esc(message)}</div>
+        <a href="/" class="btn btn-secondary" style="margin-top:1rem;">← Back to Dashboard</a>
+      </div>
+    `) && this.editorContainerEl) {
+      // Layout exists but the editor layer does not (init failure path).
       this.editorContainerEl.innerHTML = `
         <div class="empty-state" style="flex:1; height:100%;">
-          <div class="empty-state__icon">📂</div>
-          <div class="empty-state__title">No file loaded</div>
+          <div class="empty-state__icon">${icon}</div>
+          <div class="empty-state__title">${this._esc(title)}</div>
           <div class="empty-state__desc font-serif">${this._esc(message)}</div>
           <a href="/" class="btn btn-secondary" style="margin-top:1rem;">← Back to Dashboard</a>
         </div>
       `;
     }
+    // The left pane used to keep its spinner after every failure — that is
+    // the "stuck loading" symptom. A terminal state clears all of them.
+    this._setSidebarState(icon, title, message);
+    this._clearFileTabLoading();
   }
 
   _riskColor(score) {

@@ -1,0 +1,14 @@
+{
+  "name": "smart-review",
+  "private": true,
+  "description": "Smart Review — static analysis + AI review assistant. No runtime npm dependencies: this file exists only to run the browser-free frontend test suite and JS syntax checks.",
+  "type": "module",
+  "scripts": {
+    "test": "npm run test:frontend",
+    "test:frontend": "node --test \"frontend/tests/*.test.mjs\"",
+    "check:js": "node --check frontend/js/api.js && node --check frontend/js/theme.js && node --check frontend/js/auth.js && node --check frontend/js/profile.js && node --check frontend/js/editor.js && node --check frontend/js/review.js"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

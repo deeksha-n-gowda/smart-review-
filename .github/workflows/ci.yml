@@ -1,8 +1,9 @@
 name: CI
 
-# Runs the backend test suite, Django system checks, and a migrations-drift
-# check on every push and pull request. The backend is the security-
-# sensitive surface (auth, ownership, encryption), so it gates the repo.
+# Runs the backend test suite, Django system checks, a migrations-drift
+# check, and the browser-free frontend unit tests on every push and pull
+# request. The backend is the security-sensitive surface (auth, ownership,
+# encryption), so it gates the repo.
 
 on:
   push:
@@ -80,6 +81,11 @@ jobs:
             node --check "$f"
             echo "OK $f"
           done
+
+      - name: Frontend unit tests (theme + API error handling)
+        run: |
+          set -e
+          node --test "frontend/tests/*.test.mjs"
 
       - name: Check no real-looking secrets in tracked files
         run: |

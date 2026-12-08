@@ -176,6 +176,18 @@ function showAuthModal() {
   backdrop.querySelector("#auth-username")?.focus();
 }
 
+/**
+ * The account badge carries a Profile link only on pages that have no main
+ * navigation (the review editor's topbar is breadcrumbs-only) — otherwise
+ * every page would offer Profile twice.
+ */
+function renderProfileLink() {
+  if (document.querySelector(".topbar__nav")) return "";
+  const current = window.location.pathname.startsWith("/profile");
+  return `<a class="btn btn-ghost btn-sm" id="auth-profile" href="/profile/"
+             title="Your profile"${current ? ' aria-current="page"' : ""}>Profile</a>`;
+}
+
 /** Render the signed-in user badge + Sign out button in the page topbar. */
 function renderUserBadge(user, onSignOut) {
   const right = document.querySelector(".topbar__right");
@@ -188,11 +200,16 @@ function renderUserBadge(user, onSignOut) {
   badge.innerHTML = `
     <span aria-hidden="true">👤</span>
     <span id="auth-username-label" style="color:var(--text-secondary);"></span>
+    ${renderProfileLink()}
     <button class="btn btn-ghost btn-sm" id="auth-signout" title="Sign out">Sign out</button>
   `;
   // Place it first so it sits before the existing right-side controls.
   right.prepend(badge);
   badge.querySelector("#auth-username-label").textContent = user.username;
+  const profileLink = badge.querySelector("#auth-profile");
+  if (profileLink && window.location.pathname.startsWith("/profile")) {
+    profileLink.style.color = "var(--amber-bright)";
+  }
   badge.querySelector("#auth-signout").addEventListener("click", onSignOut);
 }
 

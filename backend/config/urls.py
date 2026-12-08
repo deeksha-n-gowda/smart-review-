@@ -5,11 +5,13 @@ Routes:
     /                   → frontend/index.html  (dashboard)
     /review.html        → frontend/review.html (code review editor)
     /faq.html           → frontend/faq.html    (AI code review guide + FAQ)
+    /profile/           → frontend/profile.html (signed-in user's profile)
     /robots.txt         → generated (points crawlers at the sitemap)
     /sitemap.xml        → generated from the request host
     /api/v1/            → REST API (api app)
     /admin/             → Django admin
-    /css|js|assets/...  → Serves frontend sub-files (all environments)
+    /css|js|assets/...  → Serves frontend sub-files (all environments;
+                          JS/CSS are revalidated, images are cached)
     /media/...          → Serves uploaded files (all environments)
 
 There is no reverse proxy in this deployment: Django (gunicorn, with
@@ -147,7 +149,15 @@ def frontend_asset(request, path):
     """
     response = serve(request, path, document_root=str(FRONTEND_DIR))
     if isinstance(response, HttpResponseBase) and response.status_code == 200:
-        response["Cache-Control"] = "public, max-age=3600"
+        if str(path).endswith((".js", ".css")):
+            # Script and styles are behaviour: an hour of stale JS/CSS after
+            # a deploy runs against a changed API and breaks pages in ways a
+            # user cannot recover from without a hard refresh. These files
+            # are not fingerprinted, so revalidate instead (Last-Modified →
+            # cheap 304) and keep the long freshness window for images.
+            response["Cache-Control"] = "no-cache"
+        else:
+            response["Cache-Control"] = "public, max-age=3600"
     return response
 
 
@@ -178,6 +188,7 @@ urlpatterns = [
     path("",            _frontend_file("index.html"),  name="home"),
     path("review.html", _frontend_file("review.html"), name="review"),
     path("faq.html",    _frontend_file("faq.html"),    name="faq"),
+    path("profile/",    _frontend_file("profile.html"), name="profile"),
 
     # SEO endpoints (generated, not static files, so they follow the domain)
     path("robots.txt",  robots_txt,  name="robots-txt"),

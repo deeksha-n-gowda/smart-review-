@@ -43,6 +43,22 @@
   <!-- Favicon -->
   <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" href="/assets/favicon.svg" />
+  <meta name="theme-color" content="#0b0d12" />
+
+  <script>
+    // Apply the saved (or OS) theme BEFORE first paint so there is no flash
+    // of the wrong colour scheme. Must stay in sync with js/theme.js.
+    (function () {
+      var theme = null;
+      try { theme = window.localStorage.getItem("smart-review-theme"); } catch (e) {}
+      if (theme !== "light" && theme !== "dark") {
+        theme = (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches)
+          ? "light" : "dark";
+      }
+      document.documentElement.dataset.theme = theme;
+      document.documentElement.style.colorScheme = theme;
+    })();
+  </script>
 
   <!-- Structured data — tells search engines exactly what this page is -->
   <script type="application/ld+json">
@@ -167,6 +183,11 @@
       </div>
     </div>
 
+    <!-- Only shown ≤900px, where the projects sidebar becomes an off-canvas
+         drawer: without this it would be unreachable on tablets/phones. -->
+    <button type="button" class="btn btn-ghost btn-sm sidebar-toggle" id="sidebar-toggle"
+            aria-expanded="false" aria-controls="sidebar" aria-label="Show projects">☰</button>
+
     <div class="topbar__nav">
       <a href="/" class="topbar__nav-link active" aria-current="page">
         <span aria-hidden="true">⊞</span> Dashboard
@@ -177,11 +198,21 @@
       <a href="/faq.html" class="topbar__nav-link">
         <span aria-hidden="true">?</span> Guide
       </a>
+      <a href="/profile/" class="topbar__nav-link">
+        <span aria-hidden="true">◍</span> Profile
+      </a>
     </div>
 
     <div class="topbar__right">
-      <!-- Health indicator -->
-      <div id="health-indicator" title="Backend status" style="display:flex; align-items:center; gap:6px; font-size:var(--text-xs); color:var(--text-muted);">
+      <!-- Theme toggle (js/theme.js) -->
+      <button type="button" class="theme-toggle" id="theme-toggle" aria-label="Switch to dark theme">
+        <span class="theme-toggle__icon" aria-hidden="true">◐</span>
+        <span data-theme-label>Dark</span>
+      </button>
+
+      <!-- Health indicator (display is set in main.css so the phone
+           media query can hide it — an inline display would win) -->
+      <div id="health-indicator" title="Backend status" style="font-size:var(--text-xs); color:var(--text-muted);">
         <span id="health-dot" style="width:8px; height:8px; border-radius:50%; background:var(--text-muted);"></span>
         <span id="health-label">Connecting…</span>
       </div>
@@ -198,7 +229,7 @@
   <div class="app-content">
 
     <!-- Left Sidebar: Recent activity / navigation -->
-    <aside class="sidebar" aria-label="Sidebar">
+    <aside class="sidebar" id="sidebar" aria-label="Sidebar">
       <div class="sidebar__header">
         <span class="sidebar__section-label">Projects</span>
         <button class="btn btn-ghost btn-sm" id="refresh-btn" title="Refresh">↺</button>
@@ -532,8 +563,33 @@
      Scripts (ES Modules)
      ========================================================= -->
 <script type="module">
-import { api, ApiError, useMockData } from "./js/api.js";
+import { api, ApiError, useMockData, probeBackend } from "./js/api.js";
 import { initAuth } from "./js/auth.js";
+import { initTheme, mountThemeToggle } from "./js/theme.js";
+
+// Theme: resolve (already applied pre-paint by the inline head script) and
+// wire the toggle in the topbar.
+initTheme();
+mountThemeToggle(document.getElementById("theme-toggle"));
+
+// Off-canvas projects drawer (≤900px only — the button is hidden above it).
+(function wireSidebarToggle() {
+  const btn = document.getElementById("sidebar-toggle");
+  const sidebar = document.getElementById("sidebar");
+  if (!btn || !sidebar) return;
+  const setOpen = (open) => {
+    sidebar.classList.toggle("open", open);
+    btn.setAttribute("aria-expanded", String(open));
+    btn.setAttribute("aria-label", open ? "Hide projects" : "Show projects");
+  };
+  btn.addEventListener("click", () => setOpen(!sidebar.classList.contains("open")));
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") setOpen(false); });
+  document.addEventListener("click", (e) => {
+    if (!sidebar.classList.contains("open")) return;
+    if (sidebar.contains(e.target) || btn.contains(e.target)) return;
+    setOpen(false);
+  });
+})();
 
 // ── Utilities ────────────────────────────────────────────────────────────────
 
@@ -594,18 +650,55 @@ let pendingFiles = []; // Files staged for upload
 
 // ── Health Check ─────────────────────────────────────────────────────────────
 
+/**
+ * Health check → one of:
+ *   "ok"    backend healthy, projects can be loaded
+ *   "demo"  nothing is listening on this origin (standalone preview) —
+ *           demo data is allowed, and the UI says so out loud
+ *   "error" a real server answered / timed out but is unusable — report it,
+ *           never substitute demo data for it
+ */
 async function checkHealth() {
   const dot   = document.getElementById("health-dot");
   const label = document.getElementById("health-label");
-  try {
-    const h = await api.health();
-    dot.style.background   = h.database === "connected" ? "var(--sev-low)" : "var(--sev-medium)";
-    label.textContent      = h.status === "ok" ? "Backend connected" : "Degraded";
-  } catch {
-    dot.style.background = "var(--sev-critical)";
+  const { state, payload } = await probeBackend();
+
+  if (state === "offline") {
+    dot.style.background = "var(--sev-medium)";
     label.textContent    = "Demo mode";
     useMockData();
-    Toast.info("Backend not connected — showing demo data.");
+    Toast.warning("No analysis server on this origin — showing demo data, not real results.");
+    return "demo";
+  }
+  if (state !== "ok") {
+    dot.style.background = "var(--sev-critical)";
+    label.textContent    = state === "timeout" ? "Server timeout" : "Backend error";
+    Toast.error("The analysis server is not responding. Projects cannot be loaded right now.");
+    return "error";
+  }
+
+  const h = payload || {};
+  dot.style.background = h.database === "connected" ? "var(--sev-low)" : "var(--sev-medium)";
+  label.textContent    = h.status === "ok" ? "Backend connected" : "Degraded";
+  return "ok";
+}
+
+/** Terminal error state for the dashboard — never an endless skeleton. */
+function showDashboardFatal(message) {
+  const grid = document.getElementById("projects-grid");
+  const html = `
+    <div class="empty-state" style="grid-column: 1 / -1; padding: var(--space-10) var(--space-4); text-align:center;">
+      <div class="empty-state__icon">⚠</div>
+      <div class="empty-state__title">Dashboard unavailable</div>
+      <div class="empty-state__desc font-serif">${esc(message)}</div>
+      <button class="btn btn-primary" id="dashboard-retry-btn" type="button" style="margin-top: var(--space-4);">↻ Try again</button>
+    </div>`;
+  if (grid) {
+    grid.innerHTML = html;
+    document.getElementById("dashboard-retry-btn")
+      ?.addEventListener("click", () => window.location.reload());
+  } else {
+    Toast.error(message);
   }
 }
 
@@ -924,17 +1017,25 @@ document.getElementById("refresh-btn")?.addEventListener("click", loadProjects);
 
 (async function init() {
   document.body.classList.add("ready");
-  await checkHealth();
+  const health = await checkHealth();
+
+  if (health === "error") {
+    // A live server failed — report it. Swapping in demo data here would
+    // show fabricated projects to a real user.
+    showDashboardFatal("The analysis server is not responding. It may still be starting up.");
+    return;
+  }
 
   // Authentication gate — the API requires a logged-in user. initAuth()
   // blocks (with the sign-in modal) until a session exists, then the page
-  // reloads and we proceed. If the backend is down it throws and we fall
-  // back to mock mode like before.
+  // reloads and we proceed. A non-401 failure is a real error: report it
+  // instead of falling back to demo data.
   try {
     await initAuth();
-  } catch {
-    useMockData();
-    Toast.info("Backend unreachable — running in demo mode.");
+  } catch (err) {
+    console.error("Session check failed:", err);
+    showDashboardFatal("Could not verify your session. Check your connection and try again.");
+    return;
   }
 
   await loadProjects();

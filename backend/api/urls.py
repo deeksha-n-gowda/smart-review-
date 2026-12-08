@@ -11,6 +11,8 @@ POST /api/v1/auth/register/                       Create an account (session coo
 POST /api/v1/auth/login/                          Sign in                (session cookie)
 POST /api/v1/auth/logout/                         Sign out
 GET  /api/v1/auth/me/                             Current user or 401
+GET  /api/v1/auth/profile/                        Own profile (authenticated)
+PATCH /api/v1/auth/profile/                       Update own email/name (CSRF)
 GET  /api/v1/auth/csrf/                           Ensure the CSRF cookie is set
 GET  /api/v1/projects/                            List projects (own only)
 POST /api/v1/projects/                            Create project
@@ -59,6 +61,7 @@ urlpatterns = [
     path("auth/logout/",   auth_views.logout_view,            name="auth-logout"),
     path("auth/me/",       auth_views.me,                     name="auth-me"),
     path("auth/csrf/",     auth_views.csrf,                   name="auth-csrf"),
+    path("auth/profile/",  auth_views.ProfileView.as_view(),  name="auth-profile"),
 
     # Projects
     path("projects/", views.ProjectListCreateView.as_view(), name="project-list"),

@@ -26,6 +26,21 @@
   <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1" />
   <meta name="theme-color" content="#0b0d12" />
 
+  <script>
+    // Apply the saved (or OS) theme BEFORE first paint so there is no flash
+    // of the wrong colour scheme. Must stay in sync with js/theme.js.
+    (function () {
+      var theme = null;
+      try { theme = window.localStorage.getItem("smart-review-theme"); } catch (e) {}
+      if (theme !== "light" && theme !== "dark") {
+        theme = (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches)
+          ? "light" : "dark";
+      }
+      document.documentElement.dataset.theme = theme;
+      document.documentElement.style.colorScheme = theme;
+    })();
+  </script>
+
   <!-- Open Graph / social sharing -->
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="Smart Review" />
@@ -198,6 +213,12 @@
     <!-- Right side controls -->
     <div class="topbar__right">
 
+      <!-- Theme toggle (js/theme.js) -->
+      <button type="button" class="theme-toggle" id="theme-toggle" aria-label="Switch to dark theme">
+        <span class="theme-toggle__icon" aria-hidden="true">◐</span>
+        <span data-theme-label>Dark</span>
+      </button>
+
       <!-- Keyboard shortcut hints (hidden on small screens) -->
       <div class="topbar__hints" style="display:flex; align-items:center; gap:var(--space-2); font-size:var(--text-xs); color:var(--text-muted);">
         <span><kbd class="kbd">Alt+↑↓</kbd> cycle vulns</span>
@@ -232,7 +253,9 @@
         .editor-pane    (center)
         .analysis-panel (right)
 
-      This loading state is shown while JS initialises.
+      This spinner is only visible until review.js builds the layout —
+      every failure path (backend down, signed out, load error) replaces
+      it with a readable message and a retry action.
     -->
     <main style="flex:1; display:flex; align-items:center; justify-content:center; flex-direction:column; gap:var(--space-4);" aria-live="polite" aria-label="Loading">
       <div class="spinner spinner--lg"></div>
@@ -265,7 +288,13 @@
  * fetching file data, rendering the editor, building the panels, etc.
  */
 
-import { api, ApiError, useMockData } from "./js/api.js";
+import { api, ApiError } from "./js/api.js";
+import { initTheme, mountThemeToggle } from "./js/theme.js";
+
+// Theme: already applied pre-paint by the inline head script; wire the
+// topbar toggle and follow OS changes until the user picks a side.
+initTheme();
+mountThemeToggle(document.getElementById("theme-toggle"));
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -320,11 +349,15 @@ const { default: ReviewPageModule } = await import("./js/review.js").catch(err =
 
 // ── Health Check ─────────────────────────────────────────────────────────────
 
+// Informational only: review.js runs its own probe and decides between a
+// real error state and (for a standalone preview with no backend at all)
+// a loudly-labelled demo mode. Never swap demo data in from here — a live
+// server that fails must show a real error, not fabricated results.
 async function checkHealth() {
   try {
     await api.health();
-  } catch {
-    useMockData();
+  } catch (err) {
+    console.warn("Health check failed:", err?.message || err);
   }
 }
 

@@ -218,6 +218,11 @@ def health_check(request):
         "version": "1.0.0",
         "database": "connected" if db_ok else "unreachable",
         "debug": settings.DEBUG,
+        # Whether the optional Java/C# compiler services are wired in at all.
+        # The frontend uses this to tell "compiler diagnostics disabled" apart
+        # from "compiler service unreachable" — both are shown honestly rather
+        # than implying compiler-level results were produced.
+        "microservices_enabled": bool(getattr(settings, "MICROSERVICES_ENABLED", False)),
     }
 
     if request.query_params.get("services") in ("1", "true", "yes"):

@@ -206,7 +206,7 @@
 
 /* Highlight on hover */
 .editor-row:hover .editor-line-content {
-  background: rgba(255, 255, 255, 0.015);
+  background: var(--line-hover);
 }
 
 /* Vulnerability highlight rows */
@@ -289,11 +289,14 @@
   flex-shrink: 0;
 }
 
-.gutter-marker-critical { background: var(--sev-critical); color: white; }
-.gutter-marker-high     { background: var(--sev-high); color: white; }
-.gutter-marker-medium   { background: var(--sev-medium); color: var(--bg-base); }
-.gutter-marker-low      { background: var(--sev-low); color: var(--bg-base); }
-.gutter-marker-info     { background: var(--sev-info); color: var(--bg-base); }
+/* The glyph colour is themed: dark-on-bright in the dark palette, white on
+   the darkened light-palette dots (plain white on #ef4444/#f97316 was
+   3.76:1 / 2.8:1 — below AA for an 8px glyph). */
+.gutter-marker-critical { background: var(--sev-critical); color: var(--marker-fg); }
+.gutter-marker-high     { background: var(--sev-high);     color: var(--marker-fg); }
+.gutter-marker-medium   { background: var(--sev-medium);   color: var(--marker-fg); }
+.gutter-marker-low      { background: var(--sev-low);      color: var(--marker-fg); }
+.gutter-marker-info     { background: var(--sev-info);     color: var(--marker-fg); }
 
 /* Code content cell */
 .editor-line-content {
@@ -585,3 +588,42 @@ code, .inline-code {
   .vuln-sidebar { max-height: 26vh; }
   .editor-toolbar__meta { font-size: 10px; }
 }
+
+
+/* ============================================================
+   Light theme overrides
+   ============================================================
+   Syntax colours are the one place where the dark palette is baked into
+   literals (a tokenizer maps tokens to these classes). These are the same
+   roles in darker, higher-contrast variants, so code stays readable on a
+   white background. Everything else in this file already reads tokens.
+   ============================================================ */
+[data-theme="light"] .tok-keyword    { color: #0000cc; }
+[data-theme="light"] .tok-builtin    { color: #0f6cab; }
+[data-theme="light"] .tok-string,
+[data-theme="light"] .tok-string2    { color: #a31515; }
+[data-theme="light"] .tok-comment    { color: #6a737d; }
+[data-theme="light"] .tok-number     { color: #098658; }
+[data-theme="light"] .tok-operator   { color: #333333; }
+[data-theme="light"] .tok-decorator  { color: #7c3aed; }
+[data-theme="light"] .tok-classname  { color: #267f99; }
+[data-theme="light"] .tok-funcname   { color: #795e26; }
+[data-theme="light"] .tok-parameter  { color: #001080; }
+[data-theme="light"] .tok-type       { color: #267f99; }
+[data-theme="light"] .tok-constant   { color: #0070c1; }
+[data-theme="light"] .tok-punctuation{ color: #555555; }
+[data-theme="light"] .tok-tag        { color: #116329; }
+[data-theme="light"] .tok-attr       { color: #001080; }
+[data-theme="light"] .tok-regex      { color: #a31515; }
+
+/* Severity callouts: the dark theme uses 90%-alpha colours that are too
+   pale as text on white — use the (already AA-safe) token instead. */
+[data-theme="light"] .vuln-callout--critical { color: var(--sev-critical); }
+[data-theme="light"] .vuln-callout--high     { color: var(--sev-high); }
+[data-theme="light"] .vuln-callout--medium   { color: var(--sev-medium); }
+[data-theme="light"] .vuln-callout--low      { color: var(--sev-low); }
+[data-theme="light"] .vuln-callout--info     { color: var(--sev-info); }
+
+/* Gutter markers are coloured dots with a glyph: the dark theme prints the
+   page background inside them, which would be light-on-light here. */
+
